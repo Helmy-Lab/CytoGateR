@@ -40,7 +40,6 @@ clusteringModuleServer <- function(id, input_data, app_state) {
     # Reactive values to store results
     clustering_results <- reactiveVal(NULL)
     populations <- reactiveVal(NULL)
-    cluster_tree <- reactiveVal(NULL)
     
     # ============================================================================
     # SERVER-SIDE CONDITIONAL UI RENDERING
@@ -51,7 +50,7 @@ clusteringModuleServer <- function(id, input_data, app_state) {
       if (isTRUE(input$showClusteringOptions)) {
         tagList(
           selectInput(session$ns("clusterMethod"), "Clustering Method",
-                      choices = c("K-means", "DBSCAN", "FlowSOM", "Phenograph"),
+                      choices = c("K-means", "DBSCAN", "FlowSOM", "Phenograph", "Bonsai"),
                       selected = "FlowSOM"),
           
           # Method-specific parameters (server-side rendering)
@@ -72,15 +71,6 @@ clusteringModuleServer <- function(id, input_data, app_state) {
           br(),
           actionButton(session$ns("runClustering"), "Run Clustering", class = "btn-success"),
 
-          # Bonsai cluster-relationship tree (built on cluster centers, not
-          # per-event -- see R/utils/bonsai_utils.R header and spec kit
-          # section 0.1). Requires clustering to have been run first, and a
-          # local Bonsai/Python setup -- see spec kit section 2.
-          br(), br(),
-          actionButton(session$ns("buildClusterTree"), "Build Cluster Tree (Bonsai)",
-                       class = "btn-outline-success", icon = icon("share-nodes")),
-          helpText("Reconstructs a tree relating the clusters above. Run clustering first."),
-          
           # Cluster visualization controls
           hr(),
           h5("Cluster Visualization Controls"),
@@ -145,7 +135,32 @@ clusteringModuleServer <- function(id, input_data, app_state) {
           numericInput(session$ns("phenoK"), "Phenograph k nearest neighbors", value = 30, min = 5, max = 100),
           helpText("Number of nearest neighbors to consider when building the graph for clustering.")
         )
+      } else if (method == "Bonsai") {
+        problem <- checkBonsaiConfig()
+        div(class = "method-controls", style = "background-color: #e0f2f1; padding: 10px; border-radius: 5px; margin: 10px 0;",
+          h6(icon("cog"), "Bonsai Parameters"),
+          if (!is.null(problem)) {
+            div(class = "alert alert-warning", style = "padding: 8px; margin-bottom: 10px;",
+                icon("triangle-exclamation"), " Bonsai is not set up on this machine: ", problem,
+                " See BONSAI_USER_SETUP_INSTRUCTIONS.md.")
+          },
+          numericInput(session$ns("bonsaiClusters"), "Number of clusters", value = 8, min = 2, max = 30),
+          helpText("Bonsai's tree is cut into this many clusters along its longest branches."),
+          numericInput(session$ns("bonsaiCells"), "Cells used to build the tree",
+                       value = 500, min = 100, max = 2000, step = 100),
+          helpText(textOutput(session$ns("bonsaiTimeEstimate"), inline = TRUE)),
+          helpText("Bonsai builds a tree with one leaf per cell from a random sample of events;",
+                   "every other event joins the cluster of its nearest sampled cell.",
+                   "See the 'Bonsai Tree' tab after the run.")
+        )
       }
+    })
+
+    output$bonsaiTimeEstimate <- renderText({
+      n <- max(100L, min(2000L, as.integer(input$bonsaiCells %||% 500)))
+      secs <- estimateBonsaiSeconds(n)
+      paste0("Estimated run time for ", n, " cells: about ",
+             if (secs < 90) paste(secs, "seconds") else paste(round(secs / 60, 1), "minutes"), ".")
     })
     
     # Advanced identification options UI
@@ -223,12 +238,27 @@ clusteringModuleServer <- function(id, input_data, app_state) {
         params$rlen           <- max(1L, min(1000L, as.integer(input$som_rlen)))
       } else if (method == "Phenograph") {
         params$k <- max(5L, min(500L, as.integer(input$phenoK)))
+      } else if (method == "Bonsai") {
+        problem <- checkBonsaiConfig()
+        if (!is.null(problem)) {
+          showNotification(paste("Bonsai is not set up on this machine:", problem),
+                           type = "error", duration = 8)
+          return(invisible(NULL))
+        }
+        params$n_clusters <- max(2L, min(30L, as.integer(input$bonsaiClusters)))
+        params$n_cells    <- max(100L, min(2000L, as.integer(input$bonsaiCells)))
+        # Read here, in the main session: options() are not copied to workers.
+        params$bonsai_repo <- getBonsaiConfig()$repo
+        params$python_bin  <- getBonsaiConfig()$python
       }
       
       identify_pops  <- isTRUE(input$identifyPopulations)
-      high_threshold <- input$highExpressionThreshold
-      low_threshold  <- input$lowExpressionThreshold
-      min_confidence <- input$minConfidenceThreshold / 100  # Convert from percentage
+      # The sliders only exist while "Show Advanced Population ID Settings" is
+      # ticked; otherwise use their default values (NULL thresholds made
+      # identify_cell_populations() fail for every method).
+      high_threshold <- input$highExpressionThreshold %||% 0.5
+      low_threshold  <- input$lowExpressionThreshold %||% -0.5
+      min_confidence <- (input$minConfidenceThreshold %||% 30) / 100  # Convert from percentage
       
       showNotification(paste("Running", method, "clustering..."), id = "cluster_msg", duration = NULL)
       
@@ -279,10 +309,6 @@ clusteringModuleServer <- function(id, input_data, app_state) {
         
         clustering_results(out$cluster_result)
         populations(out$pop_result)
-        cluster_tree(NULL)  # invalidate any previously-built tree -- it
-                             # belonged to the clustering result this just
-                             # replaced. Forces an explicit rebuild rather
-                             # than silently showing a stale tree.
         removeNotification("cluster_msg")
         
         if (!is.null(out$pop_result)) {
@@ -315,65 +341,10 @@ clusteringModuleServer <- function(id, input_data, app_state) {
       })
     })
 
-    # ============================================================================
-    # BUILD CLUSTER RELATIONSHIP TREE -- ASYNC (Bonsai)
-    #
-    # Runs on the cluster CENTERS from the most recent clustering_results(),
-    # not on raw events -- see R/utils/bonsai_utils.R header. Same
-    # future_promise() + session-closed-guard discipline as runClustering()
-    # above: capture reactive values as locals before entering the worker.
-    # ============================================================================
-    observeEvent(input$buildClusterTree, {
-      req(clustering_results(), input_data())
-
-      bonsai_repo <- getOption("cytogater.bonsai_repo", Sys.getenv("CYTOGATER_BONSAI_REPO", ""))
-      python_bin  <- getOption("cytogater.bonsai_python", Sys.getenv("CYTOGATER_BONSAI_PYTHON", ""))
-      if (!nzchar(bonsai_repo) || !nzchar(python_bin)) {
-        showNotification(
-          paste("Bonsai is not configured on this machine. Set CYTOGATER_BONSAI_REPO and",
-                "CYTOGATER_BONSAI_PYTHON (see R/utils/bonsai_utils.R header / spec kit section 2)."),
-          type = "error", duration = 8
-        )
-        return(invisible(NULL))
-      }
-
-      marker_data <- input_data()$scaled_data
-      cluster_ids <- clustering_results()$cluster_ids
-
-      showNotification("Building cluster relationship tree with Bonsai...",
-                        id = "bonsai_msg", duration = NULL)
-
-      future_promise({
-        runBonsaiTree(marker_data, cluster_ids, bonsai_repo, python_bin)
-      }) %...>% (function(phylo) {
-        if (isSessionClosedGuard(session_closed)) {
-          logDiscardedAfterSessionEnd(id, outcome = "success")
-          return(invisible(NULL))
-        }
-        removeNotification("bonsai_msg")
-        if (is.null(phylo)) {
-          showNotification("Bonsai tree reconstruction failed -- check the R console/log.",
-                            type = "error", duration = 6)
-        } else {
-          cluster_tree(phylo)
-          showNotification("Cluster relationship tree ready.", type = "message", duration = 4)
-        }
-      }) %...!% (function(err) {
-        if (isSessionClosedGuard(session_closed)) {
-          logDiscardedAfterSessionEnd(id, outcome = "failure", detail = conditionMessage(err))
-          return(invisible(NULL))
-        }
-        removeNotification("bonsai_msg")
-        showNotification(paste("Cluster tree build failed:", conditionMessage(err)),
-                          type = "error", duration = 6)
-      })
-    })
-    
     # Return reactive expressions with results
     return(list(
       clustering_results = clustering_results,
       populations = populations,
-      cluster_tree = cluster_tree,
       showClusteringOptions = reactive(input$showClusteringOptions),
       showPopulationLabels = reactive(input$showPopulationLabels),
       showClusterLabels = reactive(input$showClusterLabels)

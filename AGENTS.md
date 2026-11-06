@@ -11,7 +11,7 @@
 
 ### Key Modules (in `R/modules/`)
 - `raw_data_module.R` — data loading, preprocessing, visualization (3000+ lines)
-- `clustering_module.R` — 4 clustering methods (K-means, DBSCAN, FlowSOM, Phenograph) with async execution
+- `clustering_module.R` — 5 clustering methods (K-means, DBSCAN, FlowSOM, Phenograph, Bonsai) with async execution
 - `batch_analysis_module.R` — batch processing (marked for restructuring §4)
 - `gating_module.R` — interactive gating / population identification
 - Other helpers: settings, normalization, qc, advanced gating
@@ -35,60 +35,48 @@ All heavy computation (clustering, dimensionality reduction, Bonsai tree) uses `
 
 ## Recent Work: Bonsai Integration
 
-### What Was Added (2026-09-23)
+### Current design (2026-11-06, replaces the 2026-09-23 cluster-centroid tree)
 
-A new post-hoc feature that reconstructs a phylogenetic-style tree relating identified cluster centers using Bonsai (de Groot et al., Nature Biotechnology 2026).
+"Bonsai" is a clustering method in `runClustering()`, run per cell as in the paper:
+1. Random sample of events (`n_cells`, default 500; UI 100-2000).
+2. Bonsai input: scaled marker values per cell; error bar per marker = local resolution from
+   nearest-neighbour differences (`estimateMarkerNoise()`, fixed 5,000-event sample).
+3. `python/cytogater_bonsai.py` runs `bonsai/bonsai_main.py`, lays the tree out with
+   Bonsai-scout's equal-angle/equal-daylight code, and cuts it into `n_clusters` with
+   Bonsai's `get_min_pdists_clustering_from_nwk_str()`.
+4. Other events take the cluster of their nearest sampled cell (FNN).
+The result has the usual `cluster_ids`/`centers`/`method` plus `$bonsai` (tree nodes + layout,
+sampled cells). The "Bonsai Tree" tab plots it with `plotBonsaiTreePlotly()`.
 
-**Implementation:**
-- `R/utils/bonsai_utils.R` — 5 utility functions (mean/SEM computation, config gen, Bonsai runner, tree plotting)
-- `clustering_module.R` edit — "Build Cluster Tree" button + async handler (mirrors runClustering pattern)
-- `raw_data_module.R` edit — new "Cluster Relationship Tree" tab + render function
-- Dependencies: `ape`, `yaml` (CRAN packages, already imported)
+The old centroid tree (SEM error bars on 8-30 cluster centres, `ape` fan plot, "Build Cluster
+Tree" button, `cluster_tree()` reactive) was removed: it is not what the paper does.
 
-**User Setup (One-time, per machine):**
-```bash
-git clone https://github.com/dhdegroot/Bonsai-data-representation.git
-git checkout b16ef6f0a164610327022c7d0b92de82b3596aad
-```
+**Setup:** see `BONSAI_USER_SETUP_INSTRUCTIONS.md` (Python 3.11 env with the Bonsai repo's
+`requirements.txt`; `CYTOGATER_BONSAI_REPO` / `CYTOGATER_BONSAI_PYTHON` in `~/.Renviron`).
+Tested with Bonsai v1.0.0 from Zenodo (commit 08a2f2f).
 
-```r
-reticulate::virtualenv_create("bonsai-env", python_version = "3.14",
-  packages = c("numpy==2.4.6", "scipy==1.17.1", "pandas==3.0.3", 
-               "scikit-learn==1.9.0", "ruamel.yaml==0.19.1", "psutil==7.2.2"))
-```
+**Run time (one core; Bonsai skips MPI on Windows):** ~70 s for 250 cells, ~2.5 min for 500,
+~8 min for 1,000; superlinear (SPR step ~quadratic). `estimateBonsaiSeconds()` drives the UI estimate.
 
-Set environment variables:
-```
-CYTOGATER_BONSAI_REPO=/absolute/path/to/Bonsai-data-representation
-CYTOGATER_BONSAI_PYTHON=/absolute/path/to/bonsai-env/bin/python
-```
+**Open decisions for Dr. Helmy:** CC-BY-NC-4.0 dependency; Bonsai now makes 5 methods, but
+`settings_module.R` line 24 still says 4 (that line is on the never-modify list).
 
-**Key Design Decisions (awaiting Dr. Helmy approval):**
-- §A: Cluster-centroid tree only (not per-event) — fast, scientifically sound
-- §B: Python subprocess, not reticulate — lighter integration
-- §C: CC-BY-NC-4.0 Bonsai dependency — document in README
-- §D: Not a "5th method" — post-hoc visualization, separate from 4 clustering methods
-
-**Status:** Code complete, verified, awaiting §7 testing (toy data → real data → production)
-
-**Documentation provided:**
-- `BONSAI_IMPLEMENTATION_STATUS.md` — section-by-section verification
-- `BONSAI_SPEC_REVIEW_FOR_DR_HELMY.md` — gate decisions for approval
-- `BONSAI_USER_SETUP_INSTRUCTIONS.md` — user guide (ready to ship)
-- `IMPLEMENTATION_SUMMARY.md` — high-level overview
+**Stale docs:** `BONSAI_IMPLEMENTATION_STATUS.md`, `BONSAI_SPEC_REVIEW_FOR_DR_HELMY.md`,
+`BONSAI_QUICK_REFERENCE.md`, `BONSAI_INDEX.md`, `BONSAI_TEST_EXECUTION_NOTES.md`,
+`README_BONSAI_DELIVERY.md`, `IMPLEMENTATION_SUMMARY.md` describe the old centroid design.
 
 ## Code Organization Notes
 
 ### R/utils/ (Auto-sourced by global.R)
 - `clustering.R` — runClustering dispatch, utility fns
-- `bonsai_utils.R` — Bonsai tree functions (NEW)
+- `bonsai_utils.R` — Bonsai clustering (`runBonsaiClustering()`) and tree plot
 - Others: gating helpers, plotting, preprocessing, QC, etc.
 
 ### Key Reactives (raw_data_module)
 - `processedData()` — cleaned, scaled matrix (events × markers)
 - `clustering_results$clustering_results()` — list(cluster_ids, centers, method)
 - `clustering_results$populations()` — identified populations (heuristic)
-- `clustering_results$cluster_tree()` — phylo object from Bonsai (NEW)
+- `clustering_results$clustering_results()$bonsai` — Bonsai tree layout + sampled cells (Bonsai method only)
 - `mergeHistory()` — user-modified cluster assignments + population mapping
 
 ## Known Technical Debt
@@ -118,8 +106,7 @@ CYTOGATER_BONSAI_PYTHON=/absolute/path/to/bonsai-env/bin/python
 
 1. **Async execution:** All heavy work must run in `future_promise()` to prevent server disconnection (90s timeout)
 2. **Session closure guard:** Every async handler must check `isSessionClosedGuard(session_closed)` before writing to reactives
-3. **No per-event Bonsai:** By design — computational infeasibility. Cluster centers only.
-4. **Clustering prerequisites:** User must run clustering before building tree (enforced by `req()` gate)
+3. **Bonsai runs on a sample of events:** run time is superlinear in cells, so `n_cells` is capped at 2000 in the UI.
 
 ## Testing Approach
 

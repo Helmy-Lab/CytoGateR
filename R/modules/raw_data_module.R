@@ -1302,9 +1302,10 @@ rawDataModuleServer <- function(id, app_state) {
           tabPanel("Cluster Profiles",
                    br(),
                    shinycssloaders::withSpinner(plotOutput(session$ns("clusterHeatmap")))),
-          tabPanel("Cluster Relationship Tree",
+          tabPanel("Bonsai Tree",
                    br(),
-                   shinycssloaders::withSpinner(plotOutput(session$ns("clusterTreePlot")))),
+                   uiOutput(session$ns("bonsaiTreeControls")),
+                   shinycssloaders::withSpinner(plotlyOutput(session$ns("bonsaiTreePlot"), height = "700px"))),
           tabPanel("Cluster Statistics",
                    br(),
                    DT::dataTableOutput(session$ns("clusterStats"))),
@@ -2404,24 +2405,47 @@ rawDataModuleServer <- function(id, app_state) {
       
     }, width = function() ps$width, height = function() ps$height)
 
-    output$clusterTreePlot <- renderPlot({
-      if (is.null(clustering_results$cluster_tree())) {
-        par(mar = c(0, 0, 0, 0))
-        plot.new()
-        text(0.5, 0.5,
-             "Run clustering, then click\n\"Build Cluster Tree (Bonsai)\"\nin the sidebar.",
-             cex = 1.2, col = "grey50", adj = 0.5)
-        return(invisible(NULL))
+    # Bonsai tree: one dot per sampled cell, coloured by cluster, identified
+    # population or a marker (see plotBonsaiTreePlotly() in bonsai_utils.R).
+    output$bonsaiTreeControls <- renderUI({
+      result <- clustering_results$clustering_results()
+      if (is.null(result$bonsai)) {
+        return(div(class = "alert alert-info", style = "margin: 15px;", icon("info-circle"),
+                   " Choose 'Bonsai' as the clustering method in the sidebar and run clustering",
+                   " to see the Bonsai tree."))
       }
+      selectInput(session$ns("bonsaiColorBy"), "Colour cells by",
+                  choices = c("Bonsai cluster" = ".cluster", "Identified population" = ".population",
+                              stats::setNames(colnames(result$centers), colnames(result$centers))),
+                  selected = ".cluster")
+    })
 
+    output$bonsaiTreePlot <- renderPlotly({
+      result <- clustering_results$clustering_results()
+      req(result$bonsai, input$bonsaiColorBy)
+      bonsai <- result$bonsai
+
+      cluster_ids <- if (mergeHistory()$active) mergeHistory()$current_clusters else result$cluster_ids
+      sample_clusters <- cluster_ids[bonsai$sample_index]
       population_data <- if (mergeHistory()$active) mergeHistory()$current_mapping else
         clustering_results$populations()
 
-      plotBonsaiTree(clustering_results$cluster_tree(),
-                     population_data = population_data,
-                     font_size = ps$font_size)
+      color_by <- input$bonsaiColorBy
+      if (color_by == ".population" && !is.null(population_data)) {
+        values <- population_data$Population[match(sample_clusters, population_data$Cluster)]
+        values[is.na(values)] <- "Unknown"
+        label <- "Population"
+      } else if (color_by %in% colnames(result$centers)) {
+        values <- as.numeric(processedData()$scaled_data[bonsai$sample_index, color_by])
+        label <- color_by
+      } else {
+        values <- paste("Cluster", sample_clusters)
+        label <- "Cluster"
+      }
 
-    }, width = function() ps$width, height = function() ps$height)
+      plotBonsaiTreePlotly(bonsai, values, color_label = label,
+                           point_size = 6, font_size = ps$font_size)
+    })
     
     # ============================================================================
     # CLUSTER STATISTICS AND DOWNLOAD

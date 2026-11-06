@@ -195,6 +195,12 @@ runClustering <- function(marker_data, method, params = list()) {
                                           n_metaclusters = params$n_metaclusters %||% 12,
                                           rlen = params$rlen %||% 10),
          "Phenograph" = runPhenographClustering(marker_data, params$k %||% 30),
+         # Defined in R/utils/bonsai_utils.R
+         "Bonsai" = runBonsaiClustering(marker_data,
+                                        n_clusters = params$n_clusters %||% 8,
+                                        n_cells = params$n_cells %||% 500,
+                                        bonsai_repo = params$bonsai_repo %||% getBonsaiConfig()$repo,
+                                        python_bin = params$python_bin %||% getBonsaiConfig()$python),
          stop("Unsupported clustering method"))
 }
 
