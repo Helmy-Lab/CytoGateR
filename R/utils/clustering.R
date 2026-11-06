@@ -105,11 +105,21 @@ runFlowSomClustering <- function(marker_data, xdim = 6, ydim = 6, n_metaclusters
     som_dist    <- stats::dist(fsom$map$codes)
     som_hclust  <- stats::hclust(som_dist, method = "average")
     metacl      <- stats::cutree(som_hclust, k = n_metaclusters)
-  
-    
+
+
     # Get cluster IDs for each cell
     # First map to SOM clusters
     cell_som_clusters <- fsom$map$mapping[,1]
+
+    # Renumber so metaclusters holding cells are 1..n and empty ones come
+    # after. Some metaclusters can contain only empty SOM nodes, which left
+    # gaps in the cell IDs (e.g. 1, 3, 7, ...). identify_cell_populations()
+    # numbers its rows 1..nrow(centers), so gaps put population labels on
+    # the wrong clusters.
+    populated   <- sort(unique(metacl[cell_som_clusters]))
+    label_order <- c(populated, setdiff(seq_len(n_metaclusters), populated))
+    metacl      <- match(metacl, label_order)
+
     # Then map to metaclusters
     cell_metaclusters <- metacl[cell_som_clusters]
     
