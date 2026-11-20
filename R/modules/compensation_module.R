@@ -385,7 +385,7 @@ compensationModuleUI <- function(id) {
                                           value = FALSE),
                             
                             conditionalPanel(
-                              condition = paste0("output['", ns("compensation_file_status"), "'].indexOf('ready') > -1"),
+                              condition = paste0("(output['", ns("compensation_file_status"), "'] || '').indexOf('ready') > -1"),
                               downloadButton(ns("download_compensated_fcs"), 
                                              "Download Compensated Experimental Files",
                                              class = "btn-success btn-lg",
@@ -394,7 +394,7 @@ compensationModuleUI <- function(id) {
                             ),
                             
                             conditionalPanel(
-                              condition = paste0("output['", ns("compensation_file_status"), "'].indexOf('ready') == -1 && output['", ns("matrix_validation"), "'] != null"),
+                              condition = paste0("(output['", ns("compensation_file_status"), "'] || '').indexOf('ready') == -1 && output['", ns("matrix_validation"), "'] != null"),
                               div(class = "alert alert-info",
                                   icon("info-circle"), 
                                   " Compensated files will be generated automatically after matrix computation."),
