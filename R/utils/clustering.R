@@ -199,8 +199,9 @@ runClustering <- function(marker_data, method, params = list()) {
          "Bonsai" = runBonsaiClustering(marker_data,
                                         n_clusters = params$n_clusters %||% 8,
                                         n_cells = params$n_cells %||% 500,
-                                        bonsai_repo = params$bonsai_repo %||% getBonsaiConfig()$repo,
-                                        python_bin = params$python_bin %||% getBonsaiConfig()$python),
+                                        full_refinement = isTRUE(params$full_refinement),
+                                        backbone_cells = params$backbone_cells %||% 0,
+                                        config = params$bonsai_config %||% getBonsaiConfig()),
          stop("Unsupported clustering method"))
 }
 

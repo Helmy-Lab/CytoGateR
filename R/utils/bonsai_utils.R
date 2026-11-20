@@ -19,30 +19,73 @@
 #   4. Gives every other event the cluster of its nearest sampled cell.
 #
 # Setup (once per machine, see BONSAI_USER_SETUP_INSTRUCTIONS.md): a Python
-# environment with the Bonsai repository's requirements.txt, and
+# environment with the Bonsai repository's requirements.txt, and in ~/.Renviron
 #   CYTOGATER_BONSAI_REPO   = folder containing bonsai/ and bonsai_scout/
 #   CYTOGATER_BONSAI_PYTHON = python executable of that environment
-# in ~/.Renviron. Checked only when Bonsai is run, so the app starts without it.
+# To run Bonsai inside WSL (Linux on Windows), which allows MPI on several
+# cores and is not affected by Windows Smart App Control, also set
+#   CYTOGATER_BONSAI_WSL_DISTRO = e.g. Ubuntu-24.04
+# and give REPO and PYTHON as Linux paths inside that distribution.
+#   CYTOGATER_BONSAI_CORES      = MPI processes (WSL/Linux only; default 1)
+# Checked only when Bonsai is run, so the app starts without it.
 
 # ---- Configuration ----
 getBonsaiConfig <- function() {
+  setting <- function(name) getOption(paste0("cytogater.", tolower(name)), Sys.getenv(paste0("CYTOGATER_", name), ""))
   list(
-    repo   = getOption("cytogater.bonsai_repo", Sys.getenv("CYTOGATER_BONSAI_REPO", "")),
-    python = getOption("cytogater.bonsai_python", Sys.getenv("CYTOGATER_BONSAI_PYTHON", ""))
+    repo       = setting("BONSAI_REPO"),
+    python     = setting("BONSAI_PYTHON"),
+    wsl_distro = setting("BONSAI_WSL_DISTRO"),
+    cores      = max(1L, suppressWarnings(as.integer(setting("BONSAI_CORES"))), na.rm = TRUE)
   )
 }
 
+# "C:/Users/x" -> "/mnt/c/Users/x", the same folder as seen from WSL.
+toWslPath <- function(path) {
+  path <- normalizePath(path, winslash = "/", mustWork = FALSE)
+  sub("^([A-Za-z]):", "/mnt/\\L\\1", path, perl = TRUE)
+}
+
+# Runs a command inside the WSL distribution as root (a distribution
+# installed with `wsl --install --no-launch` has no other user).
+wslCommand <- function(distro, args) {
+  c("-d", distro, "-u", "root", "--", args)
+}
+
+.bonsai_check_cache <- new.env()
+
 # Returns NULL when Bonsai can run, otherwise a message saying what is missing.
+# WSL checks start a Linux process, so a passing result is cached per session.
 checkBonsaiConfig <- function(config = getBonsaiConfig()) {
-  if (!nzchar(config$repo) || !dir.exists(config$repo)) {
-    return(paste0("CYTOGATER_BONSAI_REPO is not set or does not exist: '", config$repo, "'"))
+  if (!nzchar(config$wsl_distro %||% "")) {
+    if (!nzchar(config$repo) || !dir.exists(config$repo)) {
+      return(paste0("CYTOGATER_BONSAI_REPO is not set or does not exist: '", config$repo, "'"))
+    }
+    if (!file.exists(file.path(config$repo, "bonsai", "bonsai_main.py"))) {
+      return(paste0("No bonsai/bonsai_main.py in CYTOGATER_BONSAI_REPO: '", config$repo, "'"))
+    }
+    if (!nzchar(config$python) || !file.exists(config$python)) {
+      return(paste0("CYTOGATER_BONSAI_PYTHON is not set or does not exist: '", config$python, "'"))
+    }
+    return(NULL)
   }
-  if (!file.exists(file.path(config$repo, "bonsai", "bonsai_main.py"))) {
-    return(paste0("No bonsai/bonsai_main.py in CYTOGATER_BONSAI_REPO: '", config$repo, "'"))
+
+  key <- paste(config$wsl_distro, config$repo, config$python, sep = "|")
+  if (isTRUE(.bonsai_check_cache[[key]])) return(NULL)
+  if (!nzchar(Sys.which("wsl.exe"))) return("CYTOGATER_BONSAI_WSL_DISTRO is set but wsl.exe was not found")
+  if (!nzchar(config$repo) || !nzchar(config$python)) {
+    return("Set CYTOGATER_BONSAI_REPO and CYTOGATER_BONSAI_PYTHON to Linux paths inside the WSL distribution")
   }
-  if (!nzchar(config$python) || !file.exists(config$python)) {
-    return(paste0("CYTOGATER_BONSAI_PYTHON is not set or does not exist: '", config$python, "'"))
+  status <- suppressWarnings(system2(
+    "wsl.exe",
+    wslCommand(config$wsl_distro, c("test", "-x", shQuote(config$python), "-a",
+                                    "-f", shQuote(paste0(config$repo, "/bonsai/bonsai_main.py")))),
+    stdout = FALSE, stderr = FALSE))
+  if (!identical(as.integer(status), 0L)) {
+    return(paste0("In WSL distribution '", config$wsl_distro, "', '", config$python,
+                  "' or '", config$repo, "/bonsai/bonsai_main.py' was not found"))
   }
+  .bonsai_check_cache[[key]] <- TRUE
   NULL
 }
 
@@ -101,24 +144,58 @@ writeBonsaiEventInput <- function(cells, noise, data_folder) {
 # settings, one core each (Bonsai cannot use MPI on Windows): 71 s for 250
 # cells, 166 s for 500, 488 s for 1000, 1554 s for 2000. Shown in the UI
 # before a run.
-estimateBonsaiSeconds <- function(n_cells) {
-  round(10 + 0.0054 * n_cells^1.65)
+estimateBonsaiSeconds <- function(n_cells, full_refinement = TRUE, backbone_cells = 0) {
+  direct <- function(n, full) {
+    t <- 10 + 0.0054 * n^1.65
+    # Skipping the final reordering stage saved about a third (50 of 151 s at
+    # 500 cells, in WSL).
+    if (full) t else 10 + 0.67 * (t - 10)
+  }
+  if (backbone_cells > 0 && backbone_cells < n_cells) {
+    # Backbone: a fully refined tree on backbone_cells cells, then adding the
+    # rest. Measured from a 500-cell tree (WSL, one core): 2,000 cells in
+    # 437 s, 5,000 cells in ~30 min; the cost per added cell grows with the
+    # final tree size (0.18 s at 2,000, 0.35 s at 5,000).
+    return(round(direct(backbone_cells, TRUE) +
+                   0.00075 * n_cells^0.723 * (n_cells - backbone_cells)))
+  }
+  round(direct(n_cells, full_refinement))
+}
+
+# Up to BONSAI_DIRECT_MAX cells, Bonsai builds the tree on all of them. Above
+# that it builds a tree on BONSAI_BACKBONE_CELLS cells and adds the rest
+# (backbone mode): 2,000 cells took 7.3 min this way against ~17 min directly.
+BONSAI_DIRECT_MAX     <- 1000L
+BONSAI_BACKBONE_CELLS <- 500L
+BONSAI_MAX_CELLS      <- 5000L
+bonsaiBackboneCells <- function(n_cells) {
+  if (n_cells > BONSAI_DIRECT_MAX) BONSAI_BACKBONE_CELLS else 0L
 }
 
 # ---- Run Bonsai clustering ----
 #' @param marker_data events x markers (the scaled matrix passed to runClustering())
 #' @param n_clusters number of clusters to cut the Bonsai tree into
 #' @param n_cells number of events Bonsai builds the tree from
+#' @param config getBonsaiConfig() result; pass it in from the main Shiny
+#'   session, since options() are not copied to future workers
 #' @return list(cluster_ids, centers, method = "Bonsai", bonsai = tree data), or
 #'   NULL with a warning on failure, like the other run*Clustering() functions.
+#' @param full_refinement FALSE stops Bonsai after its SPR stage and skips the
+#'   final next-to-nearest-neighbour reordering (~1/3 faster; clusters matched
+#'   the fully refined tree's, see python/cytogater_bonsai.py)
+#' @param backbone_cells when smaller than n_cells, Bonsai builds a full tree
+#'   on this many cells and adds the rest (the paper's backbone mode); 0 = off
 runBonsaiClustering <- function(marker_data, n_clusters = 8, n_cells = 500,
                                 use_knn = 5, nnn_n_randommoves = 100,
-                                bonsai_repo = getBonsaiConfig()$repo,
-                                python_bin = getBonsaiConfig()$python,
+                                full_refinement = FALSE, backbone_cells = 0,
+                                config = getBonsaiConfig(),
                                 seed = 1, work_dir = tempfile("bonsai_")) {
   tryCatch({
-    problem <- checkBonsaiConfig(list(repo = bonsai_repo, python = python_bin))
+    problem <- checkBonsaiConfig(config)
     if (!is.null(problem)) stop(problem)
+    use_wsl <- nzchar(config$wsl_distro %||% "")
+    # MPI needs Linux: bonsai/mpi_wrapper.py switches it off on Windows.
+    n_procs <- if (use_wsl) max(1L, as.integer(config$cores %||% 1L)) else 1L
 
     x <- as.matrix(marker_data)
     if (is.null(colnames(x))) colnames(x) <- paste0("Marker", seq_len(ncol(x)))
@@ -138,15 +215,23 @@ runBonsaiClustering <- function(marker_data, n_clusters = 8, n_cells = 500,
 
     t0 <- Sys.time()
     log_file <- file.path(work_dir, "runner_log.txt")
-    status <- system2(python_bin,
-                      args = c(shQuote(bonsaiRunnerScript()),
-                               "--bonsai_repo", shQuote(normalizePath(bonsai_repo)),
-                               "--data_folder", shQuote(normalizePath(data_folder)),
-                               "--results_folder", shQuote(file.path(normalizePath(work_dir), "results")),
-                               "--n_clusters", n_clusters,
-                               "--use_knn", use_knn,
-                               "--nnn_n_randommoves", nnn_n_randommoves),
-                      stdout = log_file, stderr = log_file)
+    path_arg <- if (use_wsl) toWslPath else function(p) normalizePath(p, mustWork = FALSE)
+    runner_args <- c(shQuote(path_arg(bonsaiRunnerScript())),
+                     "--bonsai_repo", shQuote(if (use_wsl) config$repo else normalizePath(config$repo)),
+                     "--data_folder", shQuote(path_arg(data_folder)),
+                     "--results_folder", shQuote(path_arg(results_folder)),
+                     "--n_clusters", n_clusters,
+                     "--use_knn", use_knn,
+                     "--nnn_n_randommoves", nnn_n_randommoves,
+                     "--n_procs", n_procs,
+                     "--stop_after_spr", as.integer(!isTRUE(full_refinement)),
+                     "--backbone_cells", as.integer(backbone_cells))
+    status <- if (use_wsl) {
+      system2("wsl.exe", wslCommand(config$wsl_distro, c(shQuote(config$python), runner_args)),
+              stdout = log_file, stderr = log_file)
+    } else {
+      system2(config$python, runner_args, stdout = log_file, stderr = log_file)
+    }
     elapsed <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
     out_dir <- file.path(results_folder, "cytogater")
     if (status != 0 || !file.exists(file.path(out_dir, "clusters.csv"))) {
@@ -198,6 +283,64 @@ runBonsaiClustering <- function(marker_data, n_clusters = 8, n_cells = 500,
     warning("Bonsai clustering failed: ", conditionMessage(e))
     NULL
   })
+}
+
+# ---- Cluster every event in a large file ----
+# The analysis runs on a sample of at most 500,000 events. This gives every
+# event in the original FCS file (millions are fine) the cluster of its nearest
+# analysed event. It reads the file in chunks, so memory stays at about one
+# chunk, and applies the same marker selection, arcsinh transform and scaling
+# as the analysed sample. QC and gating are not reapplied.
+#' @param fcs_path path to the original FCS file
+#' @param markers marker channel names used for clustering
+#' @param transform,cofactor as used in preprocessing (transformData())
+#' @param ref_scaled the analysed events, scaled (processedData()$scaled_data);
+#'   its "scaled:center"/"scaled:scale" attributes are reused
+#' @param ref_clusters cluster id for each row of ref_scaled
+#' @param out_csv where to write one row per event: event (1-based), cluster
+#' @param progress optional function(done, total) called after each chunk
+#' @return list(n_events, counts = table of events per cluster, seconds)
+labelAllEventsInFile <- function(fcs_path, markers, transform, cofactor,
+                                 ref_scaled, ref_clusters, out_csv,
+                                 chunk_size = 500000, progress = NULL) {
+  t0 <- Sys.time()
+  ref <- as.matrix(ref_scaled)[, markers, drop = FALSE]
+  center <- attr(ref_scaled, "scaled:center")
+  scale_by <- attr(ref_scaled, "scaled:scale")
+  if (is.null(center) || is.null(scale_by)) {
+    stop("The analysed data carries no scaling information; rerun the analysis with scaling on")
+  }
+  center <- center[markers]
+  scale_by <- scale_by[markers]
+
+  n_total <- fcsEventCount(fcs_path)
+  layout <- fcsDataLayout(fcs_path)
+  counts <- integer(0)
+  if (file.exists(out_csv)) file.remove(out_csv)
+  starts <- seq(1L, n_total, by = chunk_size)
+  for (start in starts) {
+    end <- min(start + chunk_size - 1L, n_total)
+    ff <- if (!is.null(layout)) {
+      readFCSEventBlock(fcs_path, start, end, layout)
+    } else {
+      flowCore::read.FCS(fcs_path, which.lines = start:end, transformation = FALSE,
+                         truncate_max_range = FALSE)
+    }
+    x <- transformData(ff, markers, transform = transform, cofactor = cofactor)
+    x <- sweep(sweep(x, 2, center, "-"), 2, scale_by, "/")
+    nearest <- FNN::get.knnx(ref, x, k = 1)$nn.index[, 1]
+    cl <- ref_clusters[nearest]
+    data.table::fwrite(data.frame(event = start:end, cluster = cl), out_csv,
+                       append = start > 1L, col.names = start == 1L)
+    chunk_counts <- table(cl)
+    counts[names(chunk_counts)] <- ifelse(is.na(counts[names(chunk_counts)]), 0L,
+                                          counts[names(chunk_counts)]) + as.integer(chunk_counts)
+    rm(ff, x, nearest, cl)
+    if (!is.null(progress)) progress(end, n_total)
+  }
+  counts <- counts[order(as.integer(names(counts)))]
+  list(n_events = n_total, counts = counts,
+       seconds = as.numeric(difftime(Sys.time(), t0, units = "secs")))
 }
 
 # ---- Plot the Bonsai tree ----

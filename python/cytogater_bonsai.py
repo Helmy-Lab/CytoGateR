@@ -25,8 +25,10 @@ import glob
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -40,8 +42,14 @@ def parse_args():
     # merge by ~35% on PBMC samples. See runBonsaiClustering() in R.
     p.add_argument("--use_knn", type=int, default=5)
     p.add_argument("--nnn_n_randommoves", type=int, default=100)
-    p.add_argument("--nnn_n_randomtrees", type=int, default=1)
     p.add_argument("--equal_daylight", type=int, default=1)
+    # More than 1 runs Bonsai under MPI (mpi4py + Open MPI; Linux/WSL only:
+    # bonsai/mpi_wrapper.py switches MPI off on Windows).
+    p.add_argument("--n_procs", type=int, default=1)
+    p.add_argument("--stop_after_spr", type=int, default=1)
+    # > 0: backbone mode for large samples. Bonsai builds a tree on this many
+    # cells, then adds the rest with backbone_based_bonsai/bonsai_add_cells.py.
+    p.add_argument("--backbone_cells", type=int, default=0)
     return p.parse_args()
 
 
@@ -49,21 +57,23 @@ def posix(path):
     return os.path.abspath(path).replace("\\", "/")
 
 
-def write_config(args, config_path):
+def write_config(args, config_path, data_folder, bonsai_results):
     # Field names match bonsai/config_template_do_not_change/config_template.yaml.
     # zscore_cutoff -1 keeps every marker: a cytometry panel is a curated set
     # of 5-40 markers, not thousands of mostly-noise genes.
     lines = [
         "dataset: cytogater_events",
-        "data_folder: '{}'".format(posix(args.data_folder)),
+        "data_folder: '{}'".format(posix(data_folder)),
         "filenames_data: features.txt,standard_deviations.txt",
-        "results_folder: '{}'".format(posix(args.results_folder)),
+        "results_folder: '{}'".format(posix(bonsai_results)),
         "verbose: false",
         "input_is_sanity_output: false",
         "zscore_cutoff: -1",
         "rescale_by_var: true",
         "nnn_n_randommoves: {}".format(args.nnn_n_randommoves),
-        "nnn_n_randomtrees: {}".format(args.nnn_n_randomtrees),
+        # Bonsai builds the random trees in parallel, one per MPI process, so
+        # matching the process count costs no extra time (README).
+        "nnn_n_randomtrees: {}".format(max(1, args.n_procs)),
         "use_knn: {}".format(args.use_knn),
         "UB_ellipsoid_size: 1.0",
         "spr_strategy: large_tree",
@@ -74,22 +84,87 @@ def write_config(args, config_path):
         f.write("\n".join(lines) + "\n")
 
 
-def run_bonsai(args, config_path, log_path):
+def run_bonsai(args, config_path, bonsai_results, log_path):
     # Bonsai works on small matrices (cells x markers), where multi-threaded
     # BLAS costs more in thread start-up than it saves: one thread was ~8%
     # faster on 250 PBMC cells.
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    cmd = [sys.executable, os.path.join("bonsai", "bonsai_main.py"),
+           "--config_filepath", config_path, "--step", "all"]
+    if args.n_procs > 1:
+        mpi = ["mpiexec", "--use-hwthread-cpus", "-n", str(args.n_procs)]
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            # WSL distributions installed without a user run as root.
+            mpi.insert(1, "--allow-run-as-root")
+        cmd = mpi + [sys.executable, "-m", "mpi4py"] + cmd[1:]
+    # Bonsai saves the tree after each stage. With --stop_after_spr, use the
+    # tree saved after the SPR moves and skip the next-to-nearest-neighbour
+    # reordering that follows (about a third of the run time). Clusters from
+    # that tree matched the final tree's: adjusted Rand index 1.00 at 4, 8 and
+    # 12 clusters on 500 PBMC cells (two runs), and 1.00 / 0.98 / 0.96 on 1000.
+    # Trees from the stages before SPR did not (ARI 0.3-0.8).
+    spr_folder = os.path.join(bonsai_results, "intermediate_bonsai_redoStarry_optTimes_sprMoves")
+    tree_files = ["edgeInfo.txt", "vertInfo.txt", "tree.nwk", "metadata.json"]
     with open(log_path, "w") as log:
-        proc = subprocess.run(
-            [sys.executable, os.path.join("bonsai", "bonsai_main.py"),
-             "--config_filepath", config_path, "--step", "all"],
-            cwd=args.bonsai_repo, stdout=log, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.Popen(cmd, cwd=args.bonsai_repo, stdout=log, stderr=subprocess.STDOUT, env=env)
+        while proc.poll() is None:
+            if args.stop_after_spr and all(os.path.exists(os.path.join(spr_folder, f)) for f in tree_files):
+                time.sleep(2)  # let Bonsai finish writing the stage folder
+                proc.terminate()
+                proc.wait()
+                return spr_folder
+            time.sleep(1)
     if proc.returncode != 0:
         raise RuntimeError("bonsai_main.py exited with status {} -- see {}".format(proc.returncode, log_path))
-    finals = sorted(glob.glob(os.path.join(args.results_folder, "final_bonsai*")))
+    finals = sorted(glob.glob(os.path.join(bonsai_results, "final_bonsai*")))
     if not finals:
         raise RuntimeError("Bonsai finished without a final_bonsai* folder -- see {}".format(log_path))
     return finals[-1]
+
+
+def kill_process_tree(proc):
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        import signal
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    proc.wait()
+
+
+def run_backbone(args, config_path, bonsai_results, log_path, n_cells):
+    """Backbone-based Bonsai, the paper's route to datasets of millions of cells.
+
+    backbone_based_bonsai.py builds a full Bonsai tree on backbone_cells cells,
+    adds the remaining cells with bonsai_add_cells.py (re-optimising after
+    every 50% growth), and then refines the whole tree with another full Bonsai
+    run. That last run is the expensive one (the paper reports about a week for
+    1M+ cells on a cluster), so this stops once the tree with all cells added
+    is saved in results/non_refined_tree and uses that tree.
+    """
+    env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    growth = n_cells // args.backbone_cells + 1  # add every remaining cell in one round
+    cmd = [sys.executable, os.path.join("backbone_based_bonsai", "backbone_based_bonsai.py"),
+           "--config_filepath", config_path,
+           "--n_initial_cells", str(args.backbone_cells),
+           "--growth_factor_guide", str(growth)]
+    added_folder = os.path.join(bonsai_results, "non_refined_tree")
+    tree_files = ["edgeInfo.txt", "vertInfo.txt", "tree.nwk"]
+    popen_kwargs = {} if sys.platform == "win32" else {"start_new_session": True}
+    with open(log_path, "w") as log:
+        proc = subprocess.Popen(cmd, cwd=args.bonsai_repo, stdout=log, stderr=subprocess.STDOUT,
+                                env=env, **popen_kwargs)
+        while proc.poll() is None:
+            # bonsai_add_cells.py writes the tree files into non_refined_tree only
+            # once every cell is added (batches go to non_refined_tree/tmp_added).
+            if all(os.path.exists(os.path.join(added_folder, f)) for f in tree_files):
+                time.sleep(2)
+                kill_process_tree(proc)
+                return added_folder
+            time.sleep(2)
+    if all(os.path.exists(os.path.join(added_folder, f)) for f in tree_files):
+        return added_folder
+    raise RuntimeError("Backbone Bonsai stopped (status {}) before all cells were added -- see {}"
+                       .format(proc.returncode, log_path))
 
 
 def read_final_tree(final_folder):
@@ -200,12 +275,37 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     timing = {}
 
-    t0 = time.time()
-    config_path = os.path.join(args.results_folder, "cytogater_config.yaml")
-    write_config(args, config_path)
-    final_folder = run_bonsai(args, config_path, os.path.join(args.results_folder, "bonsai_log.txt"))
-    timing["bonsai"] = time.time() - t0
+    # Bonsai writes many intermediate files. Keep them on the local disk of
+    # whichever system runs Python: under WSL, writing them through /mnt/c
+    # (the Windows drive) is much slower. Only the outputs below go to
+    # results_folder.
+    scratch = tempfile.mkdtemp(prefix="cytogater_bonsai_")
+    try:
+        data_folder = os.path.join(scratch, "data")
+        shutil.copytree(args.data_folder, data_folder)
+        bonsai_results = os.path.join(scratch, "results")
+        log_path = os.path.join(scratch, "bonsai_log.txt")
 
+        t0 = time.time()
+        config_path = os.path.join(scratch, "cytogater_config.yaml")
+        write_config(args, config_path, data_folder, bonsai_results)
+        with open(os.path.join(data_folder, "cellID.txt")) as f:
+            n_cells = sum(1 for line in f if line.strip())
+        try:
+            if 0 < args.backbone_cells < n_cells:
+                final_folder = run_backbone(args, config_path, bonsai_results, log_path, n_cells)
+            else:
+                final_folder = run_bonsai(args, config_path, bonsai_results, log_path)
+        finally:
+            if os.path.exists(log_path):
+                shutil.copy(log_path, os.path.join(args.results_folder, "bonsai_log.txt"))
+        timing["bonsai"] = time.time() - t0
+        postprocess(args, final_folder, out_dir, timing)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def postprocess(args, final_folder, out_dir, timing):
     with open(os.path.join(args.data_folder, "cellID.txt")) as f:
         cell_ids = [line.strip() for line in f if line.strip()]
 

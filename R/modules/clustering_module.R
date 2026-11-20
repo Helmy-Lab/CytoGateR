@@ -147,7 +147,13 @@ clusteringModuleServer <- function(id, input_data, app_state) {
           numericInput(session$ns("bonsaiClusters"), "Number of clusters", value = 8, min = 2, max = 30),
           helpText("Bonsai's tree is cut into this many clusters along its longest branches."),
           numericInput(session$ns("bonsaiCells"), "Cells used to build the tree",
-                       value = 500, min = 100, max = 2000, step = 100),
+                       value = 500, min = 100, max = BONSAI_MAX_CELLS, step = 100),
+          helpText(paste0("Above ", BONSAI_DIRECT_MAX, " cells, Bonsai builds the tree on ",
+                          BONSAI_BACKBONE_CELLS, " cells and adds the rest to it (the paper's",
+                          " backbone mode for large datasets).")),
+          checkboxInput(session$ns("bonsaiFullRefinement"), "Full refinement (slower)", value = FALSE),
+          helpText("Off: stops after Bonsai's SPR stage, about a third faster; clusters matched",
+                   "the fully refined tree's in tests. On: also runs the final reordering stage."),
           helpText(textOutput(session$ns("bonsaiTimeEstimate"), inline = TRUE)),
           helpText("Bonsai builds a tree with one leaf per cell from a random sample of events;",
                    "every other event joins the cluster of its nearest sampled cell.",
@@ -157,8 +163,9 @@ clusteringModuleServer <- function(id, input_data, app_state) {
     })
 
     output$bonsaiTimeEstimate <- renderText({
-      n <- max(100L, min(2000L, as.integer(input$bonsaiCells %||% 500)))
-      secs <- estimateBonsaiSeconds(n)
+      n <- max(100L, min(BONSAI_MAX_CELLS, as.integer(input$bonsaiCells %||% 500)))
+      secs <- estimateBonsaiSeconds(n, full_refinement = isTRUE(input$bonsaiFullRefinement),
+                                    backbone_cells = bonsaiBackboneCells(n))
       paste0("Estimated run time for ", n, " cells: about ",
              if (secs < 90) paste(secs, "seconds") else paste(round(secs / 60, 1), "minutes"), ".")
     })
@@ -246,10 +253,11 @@ clusteringModuleServer <- function(id, input_data, app_state) {
           return(invisible(NULL))
         }
         params$n_clusters <- max(2L, min(30L, as.integer(input$bonsaiClusters)))
-        params$n_cells    <- max(100L, min(2000L, as.integer(input$bonsaiCells)))
+        params$n_cells    <- max(100L, min(BONSAI_MAX_CELLS, as.integer(input$bonsaiCells)))
+        params$backbone_cells <- bonsaiBackboneCells(params$n_cells)
+        params$full_refinement <- isTRUE(input$bonsaiFullRefinement)
         # Read here, in the main session: options() are not copied to workers.
-        params$bonsai_repo <- getBonsaiConfig()$repo
-        params$python_bin  <- getBonsaiConfig()$python
+        params$bonsai_config <- getBonsaiConfig()
       }
       
       identify_pops  <- isTRUE(input$identifyPopulations)

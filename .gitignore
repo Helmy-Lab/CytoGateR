@@ -164,3 +164,6 @@ processed_data_module - mds added.R
 raw_data_module - mds added.R
 visualization_module - mds added.R
 .Renviron
+
+# Python bytecode (python/cytogater_bonsai.py)
+__pycache__/

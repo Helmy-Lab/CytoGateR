@@ -1436,7 +1436,12 @@ rawDataModuleServer <- function(id, app_state) {
             sampled_data = preprocessing_results$sampled_data,
             scaled_data  = preprocessing_results$scaled_data,
             metrics      = preprocessing_results$metrics,
-            markers      = selected_markers
+            markers      = selected_markers,
+            # Kept so every event in the file can later be labelled the same
+            # way (labelAllEventsInFile(), Bonsai Tree tab).
+            source_path  = if (fcs_ext == "fcs") fcs_path else NULL,
+            transform    = do_transform,
+            cofactor     = cofactor
           )
           
           if ("t-SNE" %in% methods) {
@@ -2414,11 +2419,80 @@ rawDataModuleServer <- function(id, app_state) {
                    " Choose 'Bonsai' as the clustering method in the sidebar and run clustering",
                    " to see the Bonsai tree."))
       }
-      selectInput(session$ns("bonsaiColorBy"), "Colour cells by",
-                  choices = c("Bonsai cluster" = ".cluster", "Identified population" = ".population",
-                              stats::setNames(colnames(result$centers), colnames(result$centers))),
-                  selected = ".cluster")
+      n_analysed <- length(result$cluster_ids)
+      n_file <- if (!is.null(processedData()$source_path)) fcsEventCount(fcsMeta()) else NA
+      tagList(
+        selectInput(session$ns("bonsaiColorBy"), "Colour cells by",
+                    choices = c("Bonsai cluster" = ".cluster", "Identified population" = ".population",
+                                stats::setNames(colnames(result$centers), colnames(result$centers))),
+                    selected = ".cluster"),
+        if (!is.na(n_file) && n_file > n_analysed) {
+          div(class = "well", style = "padding: 10px;",
+              p(icon("database"), " The analysis used ", format(n_analysed, big.mark = ","), " of ",
+                format(n_file, big.mark = ","), " events in the file. Every event can get the cluster",
+                " of its nearest analysed event (same markers, transform and scaling; QC is not reapplied)."),
+              actionButton(session$ns("labelAllEvents"),
+                           paste("Cluster all", format(n_file, big.mark = ","), "events"),
+                           icon = icon("layer-group"), class = "btn-primary"),
+              uiOutput(session$ns("allEventLabelsSummary")))
+        }
+      )
     })
+
+    # Clusters for every event in the file, from labelAllEventsInFile().
+    allEventLabels <- reactiveVal(NULL)
+    observeEvent(clustering_results$clustering_results(), allEventLabels(NULL))
+
+    observeEvent(input$labelAllEvents, {
+      result <- clustering_results$clustering_results()
+      data <- processedData()
+      req(result, data$source_path)
+
+      fcs_path     <- data$source_path
+      markers      <- data$markers
+      do_transform <- isTRUE(data$transform)
+      cofactor     <- data$cofactor
+      ref_scaled   <- data$scaled_data
+      ref_clusters <- if (mergeHistory()$active) mergeHistory()$current_clusters else result$cluster_ids
+      out_csv      <- tempfile("cytogater_all_events_", fileext = ".csv")
+
+      showNotification("Clustering every event in the file...", id = "label_all_msg", duration = NULL)
+      future_promise({
+        library(flowCore)
+        labelAllEventsInFile(fcs_path, markers, do_transform, cofactor,
+                             ref_scaled, ref_clusters, out_csv)
+      }) %...>% (function(out) {
+        if (isSessionClosedGuard(session_closed)) return(invisible(NULL))
+        removeNotification("label_all_msg")
+        out$csv <- out_csv
+        allEventLabels(out)
+        showNotification(paste("Clustered", format(out$n_events, big.mark = ","), "events in",
+                               round(out$seconds), "s"), type = "message", duration = 5)
+      }) %...!% (function(err) {
+        if (isSessionClosedGuard(session_closed)) return(invisible(NULL))
+        removeNotification("label_all_msg")
+        showNotification(paste("Clustering all events failed:", conditionMessage(err)),
+                         type = "error", duration = 8)
+      })
+    })
+
+    output$allEventLabelsSummary <- renderUI({
+      out <- allEventLabels()
+      req(out)
+      counts <- data.frame(Cluster = names(out$counts), Events = as.integer(out$counts))
+      counts$Percent <- round(100 * counts$Events / sum(counts$Events), 2)
+      tagList(
+        br(),
+        p(format(out$n_events, big.mark = ","), " events clustered in ", round(out$seconds, 1), " s."),
+        renderTable(counts, digits = 2),
+        downloadButton(session$ns("downloadAllEventLabels"), "Download cluster of every event (CSV)")
+      )
+    })
+
+    output$downloadAllEventLabels <- downloadHandler(
+      filename = function() paste0(tools::file_path_sans_ext(input$fcsFile$name), "_clusters_all_events.csv"),
+      content = function(file) file.copy(allEventLabels()$csv, file)
+    )
 
     output$bonsaiTreePlot <- renderPlotly({
       result <- clustering_results$clustering_results()

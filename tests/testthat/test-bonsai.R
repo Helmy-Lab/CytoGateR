@@ -82,6 +82,12 @@ test_that("writeBonsaiEventInput writes markers as rows and cells as columns", {
   expect_equal(readLines(file.path(dir, "geneID.txt")), c("CD3_FITC", "CD4"))
 })
 
+test_that("toWslPath maps Windows drive paths into /mnt", {
+  skip_on_os(c("mac", "linux"))
+  expect_equal(toWslPath("C:/Users/Abdo/data"), "/mnt/c/Users/Abdo/data")
+  expect_equal(toWslPath("D:\\runs\\x.csv"), "/mnt/d/runs/x.csv")
+})
+
 test_that("checkBonsaiConfig names what is missing", {
   expect_match(checkBonsaiConfig(list(repo = "", python = "")), "CYTOGATER_BONSAI_REPO")
   expect_match(checkBonsaiConfig(list(repo = tempdir(), python = "")), "bonsai_main.py")
@@ -89,7 +95,7 @@ test_that("checkBonsaiConfig names what is missing", {
 
 test_that("runBonsaiClustering fails with a warning when Bonsai is not set up", {
   expect_warning(res <- runBonsaiClustering(matrix(rnorm(300), ncol = 3),
-                                            bonsai_repo = "", python_bin = ""),
+                                            config = list(repo = "", python = "", wsl_distro = "", cores = 1)),
                  "Bonsai clustering failed")
   expect_null(res)
 })

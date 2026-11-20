@@ -38,7 +38,9 @@ All heavy computation (clustering, dimensionality reduction, Bonsai tree) uses `
 ### Current design (2026-11-06, replaces the 2026-09-23 cluster-centroid tree)
 
 "Bonsai" is a clustering method in `runClustering()`, run per cell as in the paper:
-1. Random sample of events (`n_cells`, default 500; UI 100-2000).
+1. Random sample of events (`n_cells`, default 500; UI 100-5000). Above 1,000 cells it uses
+   the paper's backbone mode: full tree on 500 cells, the rest added with
+   `backbone_based_bonsai/bonsai_add_cells.py`, final whole-tree refinement skipped.
 2. Bonsai input: scaled marker values per cell; error bar per marker = local resolution from
    nearest-neighbour differences (`estimateMarkerNoise()`, fixed 5,000-event sample).
 3. `python/cytogater_bonsai.py` runs `bonsai/bonsai_main.py`, lays the tree out with
@@ -51,12 +53,21 @@ sampled cells). The "Bonsai Tree" tab plots it with `plotBonsaiTreePlotly()`.
 The old centroid tree (SEM error bars on 8-30 cluster centres, `ape` fan plot, "Build Cluster
 Tree" button, `cluster_tree()` reactive) was removed: it is not what the paper does.
 
-**Setup:** see `BONSAI_USER_SETUP_INSTRUCTIONS.md` (Python 3.11 env with the Bonsai repo's
-`requirements.txt`; `CYTOGATER_BONSAI_REPO` / `CYTOGATER_BONSAI_PYTHON` in `~/.Renviron`).
-Tested with Bonsai v1.0.0 from Zenodo (commit 08a2f2f).
+**Setup:** see `BONSAI_USER_SETUP_INSTRUCTIONS.md`. On this machine Bonsai runs in WSL
+(Ubuntu-24.04, `/opt/bonsai`, `/opt/bonsai-env`) because Windows Smart App Control blocks the
+Windows Python build (since ~2026-11-20). `CYTOGATER_BONSAI_WSL_DISTRO` switches
+`runBonsaiClustering()` to call `wsl.exe -u root`. Tested with Bonsai v1.0.0 (commit 08a2f2f).
 
-**Run time (one core; Bonsai skips MPI on Windows):** ~70 s for 250 cells, ~2.5 min for 500,
-~8 min for 1,000; superlinear (SPR step ~quadratic). `estimateBonsaiSeconds()` drives the UI estimate.
+**Speed:** default stops Bonsai after its SPR stage (clusters matched the full tree's, ARI
+0.96-1.00); "Full refinement" checkbox runs everything. MPI (`CYTOGATER_BONSAI_CORES`) did not
+help on 500-cell samples, keep 1. `estimateBonsaiSeconds()` drives the UI estimate; see the
+setup doc for measured times.
+
+**Large files:** analysis still samples <= 500k events. "Cluster all N events" in the Bonsai
+Tree tab runs `labelAllEventsInFile()`: reads the FCS in 500k-event blocks with
+`readFCSEventBlock()` (direct readBin; `read.FCS(which.lines=)` seeks per event and is ~1000x
+slower), same transform + the sample's scaling, nearest analysed event's cluster, CSV out.
+2M events: 7.7 s, 444 MB. `readFCSchunked()` uses the same block reader for its stride sample.
 
 **Open decisions for Dr. Helmy:** CC-BY-NC-4.0 dependency; Bonsai now makes 5 methods, but
 `settings_module.R` line 24 still says 4 (that line is on the never-modify list).
@@ -106,7 +117,7 @@ Tested with Bonsai v1.0.0 from Zenodo (commit 08a2f2f).
 
 1. **Async execution:** All heavy work must run in `future_promise()` to prevent server disconnection (90s timeout)
 2. **Session closure guard:** Every async handler must check `isSessionClosedGuard(session_closed)` before writing to reactives
-3. **Bonsai runs on a sample of events:** run time is superlinear in cells, so `n_cells` is capped at 2000 in the UI.
+3. **Bonsai runs on a sample of events:** run time is superlinear in cells, so `n_cells` is capped at 5000 in the UI (backbone mode above 1000).
 
 ## Testing Approach
 
