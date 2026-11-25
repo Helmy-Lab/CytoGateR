@@ -41,12 +41,14 @@ compiled files; when it is on, use WSL. WSL is also the only option where Bonsai
    CYTOGATER_BONSAI_WSL_DISTRO=Ubuntu-24.04
    CYTOGATER_BONSAI_REPO=/opt/bonsai
    CYTOGATER_BONSAI_PYTHON=/opt/bonsai-env/bin/python
-   CYTOGATER_BONSAI_CORES=1
+   CYTOGATER_BONSAI_CORES=4
    ```
 
-   `CYTOGATER_BONSAI_CORES` is the number of MPI processes. More did not help on PBMC samples of
-   500 cells (154 s on 1, 144 s on 4, 178 s on 8, 242 s on 16), so leave it at 1 unless you have
-   measured otherwise for your data.
+   `CYTOGATER_BONSAI_CORES` is the number of MPI processes. 4 is the best measured setting: at
+   1,000 cells a full run took 496 s on 1 process and 353 s on 4 (1.4x); 8 was no faster, and
+   on 500 cells extra processes barely help (154 s on 1, 144 s on 4, 178 s on 8). Trees from 4
+   and 8 processes gave the same clusters (adjusted Rand index 0.95-0.98). Bonsai adds cells in
+   backbone mode on one CPU whatever this is set to.
 
 ### Option B: Windows Python
 
@@ -76,7 +78,10 @@ missing when you pick Bonsai.
 
 1. Load a file and run the analysis as usual.
 2. In **Clustering Options**, choose **Bonsai**. Set the number of clusters and the number of
-   cells used to build the tree (up to 5,000). The panel shows an estimated run time.
+   cells used to build the tree. There is no upper limit other than the number of analysed
+   events. The panel shows the estimated run time, and a red notification repeats it each time
+   Bonsai, the cell count or **Full refinement** changes. Large trees take hours to days (see
+   [Run time](#run-time)).
 3. Click **Run Clustering**. When it finishes, open the **Bonsai Tree** tab. It shows one dot per
    tree cell, coloured by Bonsai cluster, identified population or any marker.
 4. **Large files:** the analysis itself uses at most 500,000 events. In the **Bonsai Tree** tab,
@@ -109,21 +114,53 @@ the other methods.
   a full tree on 500 cells and adds the rest with `backbone_based_bonsai/bonsai_add_cells.py`.
   CytoGateR uses the tree once every cell is added and skips the final whole-tree refinement
   (the step the paper reports at about a week for 1M+ cells on a cluster).
+- **MPI:** 4 processes by default (see setup above).
 - **Large files:** labelling every event reads the FCS data block directly
   (`readFCSEventBlock()`), not with `read.FCS(which.lines = ...)`, which seeks once per event.
 
+Tried and not adopted:
+
+- **Re-optimising less often while adding cells** (`--growth_before_cleanup 3` instead of the
+  default 0.5): 2,000 cells took 493 s against 503 s, no real gain.
+- **Pre-merging similar cells** (the paper uses Cellstates for this on scRNA-seq): grouping cells
+  by k-means before Bonsai made the greedy stage much faster but changed the clusters, so it
+  was removed.
+- **More than 4 MPI processes:** no faster (above).
+
 ## Run time
 
-Measured on this project's 7-marker PBMC test file, one core, in WSL:
+Measured on this project's 7-marker PBMC test file, in WSL:
 
 | Cells in the tree | How | Time |
 |---|---|---|
-| 500 | direct, stop after SPR (default) | ~2 min (118 s from R, ~2 min in the app) |
-| 500 | direct, full refinement | ~2.6 min (154 s) |
-| 1,000 | direct, full refinement | ~8 min (496 s) |
+| 500 | direct, stop after SPR (default), 1 core | ~2 min (118 s from R, ~2 min in the app) |
+| 500 | direct, full refinement, 1 core | ~2.6 min (154 s) |
+| 1,000 | direct, full refinement | ~8 min (496 s) on 1 core; ~6 min (353 s) on 4 |
 | 1,500 | backbone from 300 cells | ~4 min (1.5 min tree + 2.4 min adding) |
 | 2,000 | backbone from 500 cells (default above 1,000) | ~7.3 min (437 s); ~17 min directly |
 | 5,000 | backbone from 500 cells | ~30 min; ~2 h directly (extrapolated) |
+
+The app's estimate (`estimateBonsaiSeconds()`, 4 cores) extrapolates these: about 1.5 h for
+10,000 cells and about a day for 50,000.
+
+### Compared with the paper
+
+The paper (Fig. 3a) gives standard Bonsai's run time on 10 CPUs as about 0.035 x C^1.45 seconds
+for C cells, on scRNA-seq data with thousands of genes per cell:
+
+| Cells | Paper, 10 CPUs (formula) | CytoGateR (this machine) |
+|---|---|---|
+| 500 | ~5 min (287 s) | ~2 min (1 core, stop after SPR) |
+| 1,000 | ~13 min (783 s) | ~6 min (4 cores, full refinement) |
+| 2,000 | ~36 min (2,142 s) | ~7-8 min (backbone) |
+| 5,000 | ~2.2 h | ~30 min (backbone) |
+| 10,000 | ~6 h | ~1.5 h (estimate) |
+
+CytoGateR is 2-5x faster at every size. The comparison is not like for like: flow data has
+7-40 markers per cell instead of thousands of genes, and above 1,000 cells CytoGateR uses
+backbone mode and skips the final whole-tree refinement. The paper also uses backbone mode
+for its largest datasets (it scales as about C^1.15) and reports about a week for a million
+cells, with the final refinement.
 
 Clustering every event of a 2,000,000-event file from the analysed sample took 8 s (444 MB),
 and the 500,000-event working sample of that file loads in about 1 s.

@@ -38,7 +38,8 @@ All heavy computation (clustering, dimensionality reduction, Bonsai tree) uses `
 ### Current design (2026-11-06, replaces the 2026-09-23 cluster-centroid tree)
 
 "Bonsai" is a clustering method in `runClustering()`, run per cell as in the paper:
-1. Random sample of events (`n_cells`, default 500; UI 100-5000). Above 1,000 cells it uses
+1. Random sample of events (`n_cells`, default 500; no upper limit since 2026-11-25, Dr. Helmy's
+   request; a red notification shows the estimated run time). Above 1,000 cells it uses
    the paper's backbone mode: full tree on 500 cells, the rest added with
    `backbone_based_bonsai/bonsai_add_cells.py`, final whole-tree refinement skipped.
 2. Bonsai input: scaled marker values per cell; error bar per marker = local resolution from
@@ -59,9 +60,11 @@ Windows Python build (since ~2026-11-20). `CYTOGATER_BONSAI_WSL_DISTRO` switches
 `runBonsaiClustering()` to call `wsl.exe -u root`. Tested with Bonsai v1.0.0 (commit 08a2f2f).
 
 **Speed:** default stops Bonsai after its SPR stage (clusters matched the full tree's, ARI
-0.96-1.00); "Full refinement" checkbox runs everything. MPI (`CYTOGATER_BONSAI_CORES`) did not
-help on 500-cell samples, keep 1. `estimateBonsaiSeconds()` drives the UI estimate; see the
-setup doc for measured times.
+0.96-1.00); "Full refinement" checkbox runs everything. MPI (`CYTOGATER_BONSAI_CORES`) = 4: 1.4x at
+1,000 cells, 8 no faster, adding cells in backbone mode is single-CPU. Tried and rejected:
+k-means pre-merging (changed clusters), `--growth_before_cleanup 3` (no gain).
+`estimateBonsaiSeconds(cores=)` drives the UI estimate; the setup doc has measured times and
+the comparison with the paper (CytoGateR 2-5x faster than the paper's formula at 500-10,000 cells).
 
 **Large files:** analysis still samples <= 500k events. "Cluster all N events" in the Bonsai
 Tree tab runs `labelAllEventsInFile()`: reads the FCS in 500k-event blocks with
@@ -117,7 +120,7 @@ slower), same transform + the sample's scaling, nearest analysed event's cluster
 
 1. **Async execution:** All heavy work must run in `future_promise()` to prevent server disconnection (90s timeout)
 2. **Session closure guard:** Every async handler must check `isSessionClosedGuard(session_closed)` before writing to reactives
-3. **Bonsai runs on a sample of events:** run time is superlinear in cells, so `n_cells` is capped at 5000 in the UI (backbone mode above 1000).
+3. **Bonsai runs on a sample of events:** run time is superlinear in cells. `n_cells` is uncapped (limited only by the analysed events) but the UI warns with the estimated run time; backbone mode above 1000.
 
 ## Testing Approach
 

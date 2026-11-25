@@ -102,6 +102,21 @@ test_that("runBonsaiClustering fails with a warning when Bonsai is not set up", 
 
 test_that("estimateBonsaiSeconds grows with the number of cells", {
   expect_true(all(diff(estimateBonsaiSeconds(c(100, 500, 1000, 2000))) > 0))
+  big <- sapply(c(2000, 5000, 20000, 100000),
+                function(n) estimateBonsaiSeconds(n, backbone_cells = bonsaiBackboneCells(n)))
+  expect_true(all(diff(big) > 0))
+})
+
+test_that("estimateBonsaiSeconds is shorter with more MPI cores", {
+  expect_lt(estimateBonsaiSeconds(1000, cores = 4), estimateBonsaiSeconds(1000, cores = 1))
+})
+
+test_that("formatDuration gives readable run times", {
+  expect_equal(formatDuration(45), "45 seconds")
+  expect_equal(formatDuration(600), "10 minutes")
+  expect_equal(formatDuration(4380), "1 h 13 min")
+  expect_equal(formatDuration(7190), "2 h 00 min")
+  expect_equal(formatDuration(400000), "4.6 days")
 })
 
 # ---- End to end (runs Bonsai) ----

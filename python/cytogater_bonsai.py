@@ -103,15 +103,24 @@ def run_bonsai(args, config_path, bonsai_results, log_path):
     # that tree matched the final tree's: adjusted Rand index 1.00 at 4, 8 and
     # 12 clusters on 500 PBMC cells (two runs), and 1.00 / 0.98 / 0.96 on 1000.
     # Trees from the stages before SPR did not (ARI 0.3-0.8).
-    spr_folder = os.path.join(bonsai_results, "intermediate_bonsai_redoStarry_optTimes_sprMoves")
+    # With a start tree (tmp_folder) Bonsai appends "_tmpStart<folder>" to the name.
+    spr_prefix = os.path.join(bonsai_results, "intermediate_bonsai_redoStarry_optTimes_sprMoves")
     tree_files = ["edgeInfo.txt", "vertInfo.txt", "tree.nwk", "metadata.json"]
-    with open(log_path, "w") as log:
-        proc = subprocess.Popen(cmd, cwd=args.bonsai_repo, stdout=log, stderr=subprocess.STDOUT, env=env)
+
+    def saved_spr_folder():
+        for folder in glob.glob(spr_prefix + "*"):
+            if "nnnReorder" not in folder and all(os.path.exists(os.path.join(folder, f)) for f in tree_files):
+                return folder
+        return None
+
+    with open(log_path, "a") as log:
+        proc = subprocess.Popen(cmd, cwd=args.bonsai_repo, stdout=log, stderr=subprocess.STDOUT, env=env,
+                                **({} if sys.platform == "win32" else {"start_new_session": True}))
         while proc.poll() is None:
-            if args.stop_after_spr and all(os.path.exists(os.path.join(spr_folder, f)) for f in tree_files):
+            spr_folder = saved_spr_folder() if args.stop_after_spr else None
+            if spr_folder:
                 time.sleep(2)  # let Bonsai finish writing the stage folder
-                proc.terminate()
-                proc.wait()
+                kill_process_tree(proc)
                 return spr_folder
             time.sleep(1)
     if proc.returncode != 0:
@@ -288,9 +297,9 @@ def main():
 
         t0 = time.time()
         config_path = os.path.join(scratch, "cytogater_config.yaml")
-        write_config(args, config_path, data_folder, bonsai_results)
         with open(os.path.join(data_folder, "cellID.txt")) as f:
             n_cells = sum(1 for line in f if line.strip())
+        write_config(args, config_path, data_folder, bonsai_results)
         try:
             if 0 < args.backbone_cells < n_cells:
                 final_folder = run_backbone(args, config_path, bonsai_results, log_path, n_cells)

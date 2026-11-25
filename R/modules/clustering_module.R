@@ -147,7 +147,10 @@ clusteringModuleServer <- function(id, input_data, app_state) {
           numericInput(session$ns("bonsaiClusters"), "Number of clusters", value = 8, min = 2, max = 30),
           helpText("Bonsai's tree is cut into this many clusters along its longest branches."),
           numericInput(session$ns("bonsaiCells"), "Cells used to build the tree",
-                       value = 500, min = 100, max = BONSAI_MAX_CELLS, step = 100),
+                       value = 500, min = 100, step = 100),
+          helpText("No upper limit, but the tree cannot have more cells than the analysis kept",
+                   "('Number of events to analyze'). Run time grows quickly with cells: check",
+                   "the estimate below."),
           helpText(paste0("Above ", BONSAI_DIRECT_MAX, " cells, Bonsai builds the tree on ",
                           BONSAI_BACKBONE_CELLS, " cells and adds the rest to it (the paper's",
                           " backbone mode for large datasets).")),
@@ -162,13 +165,35 @@ clusteringModuleServer <- function(id, input_data, app_state) {
       }
     })
 
-    output$bonsaiTimeEstimate <- renderText({
-      n <- max(100L, min(BONSAI_MAX_CELLS, as.integer(input$bonsaiCells %||% 500)))
-      secs <- estimateBonsaiSeconds(n, full_refinement = isTRUE(input$bonsaiFullRefinement),
-                                    backbone_cells = bonsaiBackboneCells(n))
-      paste0("Estimated run time for ", n, " cells: about ",
-             if (secs < 90) paste(secs, "seconds") else paste(round(secs / 60, 1), "minutes"), ".")
+    # Cells Bonsai will actually use: the requested number, limited to the
+    # events the analysis kept.
+    bonsaiCellsToUse <- reactive({
+      n <- max(100L, as.integer(input$bonsaiCells %||% 500), na.rm = TRUE)
+      n_available <- tryCatch(nrow(input_data()$scaled_data), error = function(e) NULL)
+      if (!is.null(n_available)) n <- min(n, n_available)
+      n
     })
+
+    bonsaiEstimateText <- reactive({
+      n <- bonsaiCellsToUse()
+      secs <- estimateBonsaiSeconds(n, full_refinement = isTRUE(input$bonsaiFullRefinement),
+                                    backbone_cells = bonsaiBackboneCells(n),
+                                    cores = getBonsaiConfig()$cores)
+      paste0("Estimated Bonsai run time for ", format(n, big.mark = ","), " cells: about ",
+             formatDuration(secs), ".")
+    })
+
+    output$bonsaiTimeEstimate <- renderText(bonsaiEstimateText())
+
+    # Red pop-up with the run-time estimate whenever Bonsai is chosen or its
+    # settings change (debounced so typing a number shows one pop-up).
+    bonsaiSettings <- debounce(reactive(list(input$clusterMethod, input$bonsaiCells,
+                                             input$bonsaiFullRefinement)), 800)
+    observeEvent(bonsaiSettings(), {
+      req(identical(input$clusterMethod, "Bonsai"))
+      showNotification(tagList(icon("clock"), " ", bonsaiEstimateText()),
+                       id = "bonsai_time_estimate", type = "error", duration = 12)
+    }, ignoreInit = TRUE)
     
     # Advanced identification options UI
     output$advancedIdentOptionsUI <- renderUI({
@@ -253,7 +278,7 @@ clusteringModuleServer <- function(id, input_data, app_state) {
           return(invisible(NULL))
         }
         params$n_clusters <- max(2L, min(30L, as.integer(input$bonsaiClusters)))
-        params$n_cells    <- max(100L, min(BONSAI_MAX_CELLS, as.integer(input$bonsaiCells)))
+        params$n_cells    <- bonsaiCellsToUse()
         params$backbone_cells <- bonsaiBackboneCells(params$n_cells)
         params$full_refinement <- isTRUE(input$bonsaiFullRefinement)
         # Read here, in the main session: options() are not copied to workers.

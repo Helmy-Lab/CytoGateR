@@ -141,15 +141,18 @@ writeBonsaiEventInput <- function(cells, noise, data_folder) {
 
 # ---- Runtime estimate ----
 # Fitted to Bonsai runs on the 7-marker PBMC test file with CytoGateR's
-# settings, one core each (Bonsai cannot use MPI on Windows): 71 s for 250
-# cells, 166 s for 500, 488 s for 1000, 1554 s for 2000. Shown in the UI
-# before a run.
-estimateBonsaiSeconds <- function(n_cells, full_refinement = TRUE, backbone_cells = 0) {
+# settings, one core each: 71 s for 250 cells, 166 s for 500, 488 s for 1000,
+# 1554 s for 2000. Shown in the UI (and as a red notification) before a run.
+estimateBonsaiSeconds <- function(n_cells, full_refinement = TRUE, backbone_cells = 0, cores = 1) {
   direct <- function(n, full) {
     t <- 10 + 0.0054 * n^1.65
     # Skipping the final reordering stage saved about a third (50 of 151 s at
     # 500 cells, in WSL).
-    if (full) t else 10 + 0.67 * (t - 10)
+    t <- if (full) t else 10 + 0.67 * (t - 10)
+    # MPI, 1,000 cells: 496 s on 1 process, 353 s on 4 (1.4x); 8 was no faster.
+    # Bonsai's adding of cells in backbone mode runs on one CPU regardless.
+    speedup <- if (cores >= 4) 1.4 else if (cores >= 2) 1.2 else 1
+    10 + (t - 10) / speedup
   }
   if (backbone_cells > 0 && backbone_cells < n_cells) {
     # Backbone: a fully refined tree on backbone_cells cells, then adding the
@@ -167,9 +170,19 @@ estimateBonsaiSeconds <- function(n_cells, full_refinement = TRUE, backbone_cell
 # (backbone mode): 2,000 cells took 7.3 min this way against ~17 min directly.
 BONSAI_DIRECT_MAX     <- 1000L
 BONSAI_BACKBONE_CELLS <- 500L
-BONSAI_MAX_CELLS      <- 5000L
 bonsaiBackboneCells <- function(n_cells) {
   if (n_cells > BONSAI_DIRECT_MAX) BONSAI_BACKBONE_CELLS else 0L
+}
+
+# 95 -> "95 seconds", 4380 -> "1 h 13 min", 400000 -> "4.6 days"
+formatDuration <- function(secs) {
+  if (secs < 90) return(paste(round(secs), "seconds"))
+  if (secs < 3600) return(paste(round(secs / 60), "minutes"))
+  if (secs < 48 * 3600) {
+    mins <- round(secs / 60)
+    return(sprintf("%d h %02d min", as.integer(mins %/% 60), as.integer(mins %% 60)))
+  }
+  paste(round(secs / 86400, 1), "days")
 }
 
 # ---- Run Bonsai clustering ----
