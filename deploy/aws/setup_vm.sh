@@ -75,9 +75,14 @@ fi
 echo "== 2/4 CytoGateR in $APP_DIR (branch $BRANCH)"
 id -u "$APP_USER" >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin "$APP_USER"
 if [[ -d "$APP_DIR/.git" ]]; then
-  git -C "$APP_DIR" fetch origin "$BRANCH"
-  git -C "$APP_DIR" checkout "$BRANCH"
-  git -C "$APP_DIR" pull --ff-only origin "$BRANCH"
+  # Run git as the app's user: git refuses to work, even as root, in a repository
+  # another user owns ("dubious ownership"). chown first, in case an earlier run
+  # stopped before the chown below.
+  chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+  app_git() { runuser -u "$APP_USER" -- env HOME="/home/$APP_USER" git -C "$APP_DIR" "$@"; }
+  app_git fetch origin "$BRANCH"
+  app_git checkout "$BRANCH"
+  app_git pull --ff-only origin "$BRANCH"
 else
   git clone --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
 fi
