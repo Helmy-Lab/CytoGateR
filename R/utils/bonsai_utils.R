@@ -210,8 +210,10 @@ runBonsaiClustering <- function(marker_data, n_clusters = 8, n_cells = 500,
     problem <- checkBonsaiConfig(config)
     if (!is.null(problem)) stop(problem)
     use_wsl <- nzchar(config$wsl_distro %||% "")
-    # MPI needs Linux: bonsai/mpi_wrapper.py switches it off on Windows.
-    n_procs <- if (use_wsl) max(1L, as.integer(config$cores %||% 1L)) else 1L
+    # MPI needs Linux (WSL, or a Linux machine such as a cloud VM):
+    # bonsai/mpi_wrapper.py switches it off on Windows.
+    on_linux <- use_wsl || .Platform$OS.type == "unix"
+    n_procs <- if (on_linux) max(1L, as.integer(config$cores %||% 1L)) else 1L
 
     x <- as.matrix(marker_data)
     if (is.null(colnames(x))) colnames(x) <- paste0("Marker", seq_len(ncol(x)))

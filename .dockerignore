@@ -1,0 +1,17 @@
+# Allowlist: only what the app needs goes into the image, so FCS data, .Renviron,
+# .RData and other local files never do.
+*
+!app.R
+!global.R
+!dependencies.R
+!install_packages.R
+!R
+!python
+!www
+!tests
+!deploy/docker
+**/__pycache__
+**/*.fcs
+**/.Renviron
+**/.RData
+**/.Rhistory

@@ -54,6 +54,8 @@
    shiny::runApp()
    ```
 
+To run it on a cloud VM with more CPUs and memory (AWS EC2 or any Ubuntu 24.04 server), see [docs/aws-vm.md](docs/aws-vm.md) and [`deploy/aws/setup_vm.sh`](deploy/aws/setup_vm.sh). Set `CYTOGATER_WORKERS` in `.Renviron` to change the number of background R workers (default 2).
+
 ## Project Structure
 
 ```

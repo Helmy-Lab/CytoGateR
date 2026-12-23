@@ -16,7 +16,13 @@ local({
 # Load required libraries
 library(future)
 library(promises)
-plan(multisession, workers = 2)
+# Background R workers shared by all sessions (clustering, t-SNE/UMAP, Bonsai).
+# Default 2; on a server set CYTOGATER_WORKERS in .Renviron (e.g. vCPUs - 2).
+local({
+  workers <- suppressWarnings(as.integer(Sys.getenv("CYTOGATER_WORKERS", "2")))
+  if (is.na(workers) || workers < 1) workers <- 2L
+  plan(multisession, workers = workers)
+})
 library(shiny)
 library(shinydashboard)  # For dashboard components
 library(shinyjs)  # For JavaScript functionality

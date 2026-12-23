@@ -85,6 +85,9 @@ IMPLEMENTATION_SUMMARY.md, ...) were deleted on 2026-12-16; they are in git hist
 - `dependencies.R` is the one list of R packages (CRAN / Bioconductor / GitHub / test).
   `install_packages.R` installs it, `global.R` stops with the missing names, and
   `test-dependencies.R` fails if the code and the list disagree. Add new packages there.
+- Cloud VM (AWS EC2, UofS account, 2026-12-17): `deploy/aws/setup_vm.sh` sets up Ubuntu 24.04
+  x86_64 (r2u binaries, systemd service on 127.0.0.1:3838, SSH tunnel); guide `docs/aws-vm.md`.
+  `CYTOGATER_WORKERS` sets the future worker count; Bonsai uses MPI on native Linux too.
 - `manifest.json` (rsconnect, R 4.4.3) is out of date; regenerate with
   `rsconnect::writeManifest()` before deploying to Posit Connect.
 
