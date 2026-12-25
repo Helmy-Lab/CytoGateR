@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "cytogater",
+      "runtimeExecutable": "C:\\Program Files\\R\\R-4.6.2\\bin\\Rscript.exe",
+      "runtimeArgs": ["-e", ".libPaths(c('renv/library/windows/R-4.6/x86_64-w64-mingw32', .libPaths())); shiny::runApp('.', port = 3838, launch.browser = FALSE)"],
+      "port": 3838,
+      "autoPort": false
+    }
+  ]
+}

@@ -39,9 +39,10 @@ All heavy computation (clustering, dimensionality reduction, Bonsai tree) uses `
 
 "Bonsai" is a clustering method in `runClustering()`, run per cell as in the paper:
 1. Random sample of events (`n_cells`, default 500; no upper limit since 2026-11-25, Dr. Helmy's
-   request; a red notification shows the estimated run time). Above 1,000 cells it uses
-   the paper's backbone mode: full tree on 500 cells, the rest added with
-   `backbone_based_bonsai/bonsai_add_cells.py`, final whole-tree refinement skipped.
+   request; a red notification shows the estimated run time). Above 1,000 cells the tree is
+   built in parts on all CPUs and joined (`python/bonsai_parallel.py`, 2026-12-23, our own
+   approximation, Bonsai unmodified). Fits as well as full Bonsai but clusters agree only partly
+   (ARI 0.74 at 4 clusters, 0.49 at 8, 1,000 cells).
 2. Bonsai input: scaled marker values per cell; error bar per marker = local resolution from
    nearest-neighbour differences (`estimateMarkerNoise()`, fixed 5,000-event sample).
 3. `python/cytogater_bonsai.py` runs `bonsai/bonsai_main.py`, lays the tree out with
@@ -61,7 +62,7 @@ Windows Python build (since ~2026-11-20). `CYTOGATER_BONSAI_WSL_DISTRO` switches
 
 **Speed:** default stops Bonsai after its SPR stage (clusters matched the full tree's, ARI
 0.96-1.00); "Full refinement" checkbox runs everything. MPI (`CYTOGATER_BONSAI_CORES`) = 4: 1.4x at
-1,000 cells, 8 no faster, adding cells in backbone mode is single-CPU. Tried and rejected:
+1,000 cells, 8 no faster, `CYTOGATER_BONSAI_CPUS` (default all) applies above 1,000. Tried and rejected:
 k-means pre-merging (changed clusters), `--growth_before_cleanup 3` (no gain).
 `estimateBonsaiSeconds(cores=)` drives the UI estimate; the setup doc has measured times and
 the comparison with the paper (CytoGateR 2-5x faster than the paper's formula at 500-10,000 cells).
@@ -108,7 +109,7 @@ IMPLEMENTATION_SUMMARY.md, ...) were deleted on 2026-12-16; they are in git hist
 1. **Batch module duplication** — `batch_analysis_module.R` duplicates UI/logic from clustering_module, marked for deletion in §4 restructure
 2. **License clarity** — CytoGateR's own license not yet pinned (CC-BY, CC-BY-SA, MIT, etc.)
 3. **renv.lock** — currently only tracks `renv` itself, not live dependencies
-4. **Docker packaging** — Phase P11 deferred; Bonsai venv will need baking into image when ready
+4. **Docker packaging** — done 2026-12-23: `Dockerfile` (r2u base; `test` target runs the suite), `deploy/docker/run.sh`. Images are in ECR (`cytogater`, semver tags, first 0.1.0): `deploy/docker/push_ecr.sh VERSION`, then `deploy/aws/cytogater.sh update VERSION`. Steps: `docs/release-runbook.md`. An ALB (`cytogater`, <https://cytogater.servicehosting.ca>, open to the internet, public data only) forwards to port 3838. Bonsai venv is in the image, its code is mounted at `/opt/bonsai`; Bonsai needs `/opt/data` writable
 
 ## Data Formats
 
@@ -130,7 +131,7 @@ IMPLEMENTATION_SUMMARY.md, ...) were deleted on 2026-12-16; they are in git hist
 
 1. **Async execution:** All heavy work must run in `future_promise()` to prevent server disconnection (90s timeout)
 2. **Session closure guard:** Every async handler must check `isSessionClosedGuard(session_closed)` before writing to reactives
-3. **Bonsai runs on a sample of events:** run time is superlinear in cells. `n_cells` is uncapped (limited only by the analysed events) but the UI warns with the estimated run time; backbone mode above 1000.
+3. **Bonsai runs on a sample of events:** run time is superlinear in cells. `n_cells` is uncapped (limited only by the analysed events) but the UI warns with the estimated run time; built in parts above 1000.
 
 ## Testing Approach
 
@@ -159,4 +160,4 @@ IMPLEMENTATION_SUMMARY.md, ...) were deleted on 2026-12-16; they are in git hist
 2. ⏳ Dr. Helmy decides the open points in docs/bonsai.md
 3. ⏳ Run §7 verification tests (toy data, real FCS)
 4. ⏳ Merge to main, tag release
-5. ⏳ Docker Phase P11 integration (bake venv into image)
+5. ✅ Docker image built and tested locally (2026-12-23); ✅ running on the UofS AWS account (`deploy/aws/terraform`, helper `deploy/aws/cytogater.sh`; Session Manager access works off campus, SSH only from campus)

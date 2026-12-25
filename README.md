@@ -54,7 +54,7 @@
    shiny::runApp()
    ```
 
-To run it on a cloud VM with more CPUs and memory (AWS EC2 or any Ubuntu 24.04 server), see [docs/aws-vm.md](docs/aws-vm.md) and [`deploy/aws/setup_vm.sh`](deploy/aws/setup_vm.sh). Set `CYTOGATER_WORKERS` in `.Renviron` to change the number of background R workers (default 2).
+To run it in Docker: `docker build -t cytogater .`, then `docker run -p 127.0.0.1:3838:3838 cytogater` and open <http://localhost:3838>. For a cloud VM with more CPUs and memory, see [docs/aws-vm.md](docs/aws-vm.md). Set `CYTOGATER_WORKERS` to change the number of background R workers (default 2; in Docker, half the CPUs).
 
 ## Project Structure
 
