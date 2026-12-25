@@ -101,14 +101,28 @@ test_that("runBonsaiClustering fails with a warning when Bonsai is not set up", 
 })
 
 test_that("estimateBonsaiSeconds grows with the number of cells", {
-  expect_true(all(diff(estimateBonsaiSeconds(c(100, 500, 1000, 2000))) > 0))
-  big <- sapply(c(2000, 5000, 20000, 100000),
-                function(n) estimateBonsaiSeconds(n, backbone_cells = bonsaiBackboneCells(n)))
-  expect_true(all(diff(big) > 0))
+  # Above BONSAI_DIRECT_MAX the tree is built in parts, which is faster again.
+  expect_true(all(diff(estimateBonsaiSeconds(c(100, 500, 1000))) > 0))
+  expect_true(all(diff(estimateBonsaiSeconds(c(5000, 20000, 100000), cpus = 16)) > 0))
+  expect_lt(estimateBonsaiSeconds(50000, cpus = 32), estimateBonsaiSeconds(50000, cpus = 8))
 })
 
 test_that("estimateBonsaiSeconds is shorter with more MPI cores", {
   expect_lt(estimateBonsaiSeconds(1000, cores = 4), estimateBonsaiSeconds(1000, cores = 1))
+})
+
+test_that("a tree built in parts holds every sampled cell and the same clusters", {
+  skip_if_no_bonsai()
+  blobs <- make_bonsai_blobs()
+  config <- getBonsaiConfig()
+  config$cpus <- 4L
+  # More than the 500-cell backbone, so the tree is divided.
+  res <- runBonsaiClustering(blobs$data, n_clusters = 4, n_cells = 700, divide = TRUE, config = config)
+  expect_false(is.null(res))
+  leaves <- res$bonsai$nodes$node_id[res$bonsai$nodes$is_leaf == 1]
+  expect_setequal(leaves, res$bonsai$sample_cell_ids)
+  expect_equal(sum(res$bonsai$nodes$parent_id == "" | is.na(res$bonsai$nodes$parent_id)), 1)
+  expect_gte(ari(res$cluster_ids, blobs$truth), 0.9)
 })
 
 test_that("formatDuration gives readable run times", {

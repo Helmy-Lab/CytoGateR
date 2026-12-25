@@ -44,11 +44,13 @@ compiled files; when it is on, use WSL. WSL is also the only option where Bonsai
    CYTOGATER_BONSAI_CORES=4
    ```
 
+   Optional: `CYTOGATER_BONSAI_CPUS`, the CPU cores used above 1,000 cells (default: all).
+
    `CYTOGATER_BONSAI_CORES` is the number of MPI processes. 4 is the best measured setting: at
    1,000 cells a full run took 496 s on 1 process and 353 s on 4 (1.4x); 8 was no faster, and
    on 500 cells extra processes barely help (154 s on 1, 144 s on 4, 178 s on 8). Trees from 4
-   and 8 processes gave the same clusters (adjusted Rand index 0.95-0.98). Bonsai adds cells in
-   backbone mode on one CPU whatever this is set to.
+   and 8 processes gave the same clusters (adjusted Rand index 0.95-0.98). Above
+   1,000 cells `CYTOGATER_BONSAI_CPUS` applies instead.
 
 ### Option B: Windows Python
 
@@ -110,10 +112,12 @@ the other methods.
   reordering, about a third of the run time. Clusters from the SPR-stage tree matched the
   final tree's: adjusted Rand index 1.00 at 4, 8 and 12 clusters on 500 PBMC cells (two runs),
   and 1.00 / 0.98 / 0.96 on 1,000. Tick **Full refinement** to run every stage.
-- **Backbone mode (above 1,000 cells).** As the paper does for its largest datasets, Bonsai builds
-  a full tree on 500 cells and adds the rest with `backbone_based_bonsai/bonsai_add_cells.py`.
-  CytoGateR uses the tree once every cell is added and skips the final whole-tree refinement
-  (the step the paper reports at about a week for 1M+ cells on a cluster).
+- **Tree built in parts (above 1,000 cells).** This is CytoGateR's own method, not the paper's.
+  Bonsai builds a tree on 500 cells, every other cell is assigned to its most likely place on it,
+  and the tree is cut into parts of about 200 cells. Unmodified Bonsai solves the parts at the
+  same time, one per CPU, with stand-in cells for the rest of the tree, and the parts are joined
+  (`python/bonsai_parallel.py`). It replaced the paper's backbone mode, which adds cells one by
+  one on a single CPU. Cells never move between parts afterwards, so the tree is approximate.
 - **MPI:** 4 processes by default (see setup above).
 - **Large files:** labelling every event reads the FCS data block directly
   (`readFCSEventBlock()`), not with `read.FCS(which.lines = ...)`, which seeks once per event.
@@ -140,8 +144,25 @@ Measured on this project's 7-marker PBMC test file, in WSL:
 | 2,000 | backbone from 500 cells (default above 1,000) | ~7.3 min (437 s); ~17 min directly |
 | 5,000 | backbone from 500 cells | ~30 min; ~2 h directly (extrapolated) |
 
-The app's estimate (`estimateBonsaiSeconds()`, 4 cores) extrapolates these: about 1.5 h for
-10,000 cells and about a day for 50,000.
+The backbone rows are the old method. Built in parts, on 16 vCPUs (AWS m7i.4xlarge, 8 markers):
+
+| Cells in the tree | Time |
+|---|---|
+| 3,000 | ~2 min (117 s) |
+| 50,000 | ~9 min (553 s) |
+
+Agreement with full Bonsai on 1,000 PBMC cells (8 markers), adjusted Rand index, 1 = same clusters:
+
+| Clusters | Full Bonsai, cells reordered | Tree built in parts | Old backbone mode (one run) |
+|---|---|---|---|
+| 4 | 1.00 | 0.74 | 0.65 |
+| 6 | 1.00 | 0.66 | 0.53 |
+| 8 | 1.00 | 0.49 | 0.34 |
+| 12 | 1.00 | 0.40 | 0.28 |
+
+The likelihood of the tree built in parts was as good as full Bonsai's (0.90-0.96 per cell against
+0.91-0.92), so the trees fit equally well but are cut into different clusters. For clusters that
+must match full Bonsai, use at most 1,000 cells.
 
 ### Compared with the paper
 
@@ -152,13 +173,12 @@ for C cells, on scRNA-seq data with thousands of genes per cell:
 |---|---|---|
 | 500 | ~5 min (287 s) | ~2 min (1 core, stop after SPR) |
 | 1,000 | ~13 min (783 s) | ~6 min (4 cores, full refinement) |
-| 2,000 | ~36 min (2,142 s) | ~7-8 min (backbone) |
-| 5,000 | ~2.2 h | ~30 min (backbone) |
-| 10,000 | ~6 h | ~1.5 h (estimate) |
+| 2,000 | ~36 min (2,142 s) | ~7-8 min (old backbone mode) |
+| 5,000 | ~2.2 h | ~30 min (old backbone mode) |
 
 CytoGateR is 2-5x faster at every size. The comparison is not like for like: flow data has
-7-40 markers per cell instead of thousands of genes, and above 1,000 cells CytoGateR uses
-backbone mode and skips the final whole-tree refinement. The paper also uses backbone mode
+7-40 markers per cell instead of thousands of genes, and above 1,000 cells CytoGateR
+builds the tree in parts and skips the final whole-tree refinement. The paper also uses backbone mode
 for its largest datasets (it scales as about C^1.15) and reports about a week for a million
 cells, with the final refinement.
 
@@ -173,6 +193,7 @@ events) may have no cells in a small sample.
 - `R/utils/bonsai_utils.R`: sampling, error bars, input files, `runBonsaiClustering()`,
   `labelAllEventsInFile()`, `plotBonsaiTreePlotly()`
 - `R/utils/hd_loading.R`: `fcsDataLayout()`, `readFCSEventBlock()`, `readFCSchunked()`
-- `python/cytogater_bonsai.py`: runs Bonsai (direct or backbone), the Bonsai-scout layout and
+- `python/cytogater_bonsai.py`: runs Bonsai (whole or in parts), the Bonsai-scout layout and
   tree clustering
+- `python/bonsai_parallel.py`: divides large trees, joins the parts, simple layout above 5,000 cells
 - `tests/testthat/test-bonsai.R`, `tests/testthat/test-large-files.R`

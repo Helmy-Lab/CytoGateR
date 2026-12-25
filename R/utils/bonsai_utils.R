@@ -27,6 +27,7 @@
 #   CYTOGATER_BONSAI_WSL_DISTRO = e.g. Ubuntu-24.04
 # and give REPO and PYTHON as Linux paths inside that distribution.
 #   CYTOGATER_BONSAI_CORES      = MPI processes (WSL/Linux only; default 1)
+#   CYTOGATER_BONSAI_CPUS       = CPU cores for large samples (default: all)
 # Checked only when Bonsai is run, so the app starts without it.
 
 # ---- Configuration ----
@@ -36,7 +37,12 @@ getBonsaiConfig <- function() {
     repo       = setting("BONSAI_REPO"),
     python     = setting("BONSAI_PYTHON"),
     wsl_distro = setting("BONSAI_WSL_DISTRO"),
-    cores      = max(1L, suppressWarnings(as.integer(setting("BONSAI_CORES"))), na.rm = TRUE)
+    cores      = max(1L, suppressWarnings(as.integer(setting("BONSAI_CORES"))), na.rm = TRUE),
+    # CPU cores for samples above BONSAI_DIRECT_MAX cells; default: all of them
+    cpus       = {
+      cpus <- suppressWarnings(as.integer(setting("BONSAI_CPUS")))
+      if (is.na(cpus) || cpus < 1L) max(1L, parallel::detectCores(), na.rm = TRUE) else cpus
+    }
   )
 }
 
@@ -143,39 +149,29 @@ writeBonsaiEventInput <- function(cells, noise, data_folder) {
 # Fitted to Bonsai runs on the 7-marker PBMC test file with CytoGateR's
 # settings, one core each: 71 s for 250 cells, 166 s for 500, 488 s for 1000,
 # 1554 s for 2000. Shown in the UI (and as a red notification) before a run.
-estimateBonsaiSeconds <- function(n_cells, full_refinement = TRUE, backbone_cells = 0, cores = 1) {
+estimateBonsaiSeconds <- function(n_cells, full_refinement = TRUE, cores = 1, cpus = 1) {
   direct <- function(n, full) {
     t <- 10 + 0.0054 * n^1.65
     # Skipping the final reordering stage saved about a third (50 of 151 s at
     # 500 cells, in WSL).
     t <- if (full) t else 10 + 0.67 * (t - 10)
     # MPI, 1,000 cells: 496 s on 1 process, 353 s on 4 (1.4x); 8 was no faster.
-    # Bonsai's adding of cells in backbone mode runs on one CPU regardless.
     # The gain grows with the tree (4 cores, 2026-12-11, 4 markers): ~1.0x at
     # 250 cells (43 s), 1.15x at 500 (105 s against 121 s on one core).
     full_gain <- if (cores >= 4) 1.4 else if (cores >= 2) 1.2 else 1
     speedup <- 1 + (full_gain - 1) * pmin(1, pmax(0, log2(n / 250) / 2))
     10 + (t - 10) / speedup
   }
-  if (backbone_cells > 0 && backbone_cells < n_cells) {
-    # Backbone: a fully refined tree on backbone_cells cells, then adding the
-    # rest. Measured from a 500-cell tree (WSL, one core): 2,000 cells in
-    # 437 s, 5,000 cells in ~30 min; the cost per added cell grows with the
-    # final tree size (0.18 s at 2,000, 0.35 s at 5,000).
-    return(round(direct(backbone_cells, TRUE) +
-                   0.00075 * n_cells^0.723 * (n_cells - backbone_cells)))
-  }
-  round(direct(n_cells, full_refinement))
+  # Above BONSAI_DIRECT_MAX: a 500-cell backbone, then parts on every CPU at once.
+  # Measured on 16 vCPUs (AWS m7i.4xlarge, 8 markers): 3,000 cells in 117 s and
+  # 50,000 in 553-649 s, using 0.15 CPU-seconds per cell.
+  divided <- function(n) 85 + pmax(30, 0.17 * n / cpus)
+  round(ifelse(n_cells > BONSAI_DIRECT_MAX, divided(n_cells), direct(n_cells, full_refinement)))
 }
 
-# Up to BONSAI_DIRECT_MAX cells, Bonsai builds the tree on all of them. Above
-# that it builds a tree on BONSAI_BACKBONE_CELLS cells and adds the rest
-# (backbone mode): 2,000 cells took 7.3 min this way against ~17 min directly.
-BONSAI_DIRECT_MAX     <- 1000L
-BONSAI_BACKBONE_CELLS <- 500L
-bonsaiBackboneCells <- function(n_cells) {
-  if (n_cells > BONSAI_DIRECT_MAX) BONSAI_BACKBONE_CELLS else 0L
-}
+# Up to BONSAI_DIRECT_MAX cells, Bonsai builds the tree on all of them at once.
+# Above that the tree is built in parts (python/bonsai_parallel.py).
+BONSAI_DIRECT_MAX <- 1000L
 
 # 95 -> "95 seconds", 4380 -> "1 h 13 min", 400000 -> "4.6 days"
 formatDuration <- function(secs) {
@@ -199,11 +195,11 @@ formatDuration <- function(secs) {
 #' @param full_refinement FALSE stops Bonsai after its SPR stage and skips the
 #'   final next-to-nearest-neighbour reordering (~1/3 faster; clusters matched
 #'   the fully refined tree's, see python/cytogater_bonsai.py)
-#' @param backbone_cells when smaller than n_cells, Bonsai builds a full tree
-#'   on this many cells and adds the rest (the paper's backbone mode); 0 = off
+#' @param divide TRUE builds parts of the tree at the same time on config$cpus
+#'   cores and joins them (python/bonsai_parallel.py)
 runBonsaiClustering <- function(marker_data, n_clusters = 8, n_cells = 500,
                                 use_knn = 5, nnn_n_randommoves = 100,
-                                full_refinement = FALSE, backbone_cells = 0,
+                                full_refinement = FALSE, divide = n_cells > BONSAI_DIRECT_MAX,
                                 config = getBonsaiConfig(),
                                 seed = 1, work_dir = tempfile("bonsai_")) {
   tryCatch({
@@ -243,7 +239,7 @@ runBonsaiClustering <- function(marker_data, n_clusters = 8, n_cells = 500,
                      "--nnn_n_randommoves", nnn_n_randommoves,
                      "--n_procs", n_procs,
                      "--stop_after_spr", as.integer(!isTRUE(full_refinement)),
-                     "--backbone_cells", as.integer(backbone_cells))
+                     "--parallel_cpus", if (isTRUE(divide)) as.integer(config$cpus %||% 1L) else 0L)
     status <- if (use_wsl) {
       system2("wsl.exe", wslCommand(config$wsl_distro, c(shQuote(config$python), runner_args)),
               stdout = log_file, stderr = log_file)

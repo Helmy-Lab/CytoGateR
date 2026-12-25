@@ -50,6 +50,11 @@ def parse_args():
     # > 0: backbone mode for large samples. Bonsai builds a tree on this many
     # cells, then adds the rest with backbone_based_bonsai/bonsai_add_cells.py.
     p.add_argument("--backbone_cells", type=int, default=0)
+    # > 0: divide the tree over this many CPU cores (bonsai_parallel.py). Used
+    # instead of backbone mode for samples above --parallel_part * 1.5 cells.
+    p.add_argument("--parallel_cpus", type=int, default=0)
+    p.add_argument("--parallel_backbone", type=int, default=500)
+    p.add_argument("--parallel_part", type=int, default=200)
     return p.parse_args()
 
 
@@ -57,7 +62,7 @@ def posix(path):
     return os.path.abspath(path).replace("\\", "/")
 
 
-def write_config(args, config_path, data_folder, bonsai_results):
+def write_config(args, config_path, data_folder, bonsai_results, rescale_by_var=True):
     # Field names match bonsai/config_template_do_not_change/config_template.yaml.
     # zscore_cutoff -1 keeps every marker: a cytometry panel is a curated set
     # of 5-40 markers, not thousands of mostly-noise genes.
@@ -69,7 +74,7 @@ def write_config(args, config_path, data_folder, bonsai_results):
         "verbose: false",
         "input_is_sanity_output: false",
         "zscore_cutoff: -1",
-        "rescale_by_var: true",
+        "rescale_by_var: {}".format(str(rescale_by_var).lower()),
         "nnn_n_randommoves: {}".format(args.nnn_n_randommoves),
         # Bonsai builds the random trees in parallel, one per MPI process, so
         # matching the process count costs no extra time (README).
@@ -92,7 +97,8 @@ def run_bonsai(args, config_path, bonsai_results, log_path):
     cmd = [sys.executable, os.path.join("bonsai", "bonsai_main.py"),
            "--config_filepath", config_path, "--step", "all"]
     if args.n_procs > 1:
-        mpi = ["mpiexec", "--use-hwthread-cpus", "-n", str(args.n_procs)]
+        # Unbound: otherwise runs at the same time can all be pinned to the same cores.
+        mpi = ["mpiexec", "--use-hwthread-cpus", "--bind-to", "none", "-n", str(args.n_procs)]
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             # WSL distributions installed without a user run as root.
             mpi.insert(1, "--allow-run-as-root")
@@ -109,8 +115,11 @@ def run_bonsai(args, config_path, bonsai_results, log_path):
 
     def saved_spr_folder():
         for folder in glob.glob(spr_prefix + "*"):
-            if "nnnReorder" not in folder and all(os.path.exists(os.path.join(folder, f)) for f in tree_files):
-                return folder
+            if "nnnReorder" in folder or not all(os.path.exists(os.path.join(folder, f)) for f in tree_files):
+                continue
+            with open(os.path.join(folder, "tree.nwk")) as f:  # written last
+                if f.read().rstrip().endswith(";"):
+                    return folder
         return None
 
     with open(log_path, "a") as log:
@@ -119,10 +128,9 @@ def run_bonsai(args, config_path, bonsai_results, log_path):
         while proc.poll() is None:
             spr_folder = saved_spr_folder() if args.stop_after_spr else None
             if spr_folder:
-                time.sleep(2)  # let Bonsai finish writing the stage folder
                 kill_process_tree(proc)
                 return spr_folder
-            time.sleep(1)
+            time.sleep(0.2)
     if proc.returncode != 0:
         raise RuntimeError("bonsai_main.py exited with status {} -- see {}".format(proc.returncode, log_path))
     finals = sorted(glob.glob(os.path.join(bonsai_results, "final_bonsai*")))
@@ -174,6 +182,48 @@ def run_backbone(args, config_path, bonsai_results, log_path, n_cells):
         return added_folder
     raise RuntimeError("Backbone Bonsai stopped (status {}) before all cells were added -- see {}"
                        .format(proc.returncode, log_path))
+
+
+def run_parallel(args, data_folder, scratch, cell_ids):
+    """Bonsai on parts of the tree at the same time. Returns the tree and its folder."""
+    import numpy as np
+    from scipy.optimize import minimize_scalar
+    import bonsai_parallel as bp
+    x = np.loadtxt(os.path.join(data_folder, "features.txt"), delimiter="\t", ndmin=2).T
+    sd = np.loadtxt(os.path.join(data_folder, "standard_deviations.txt"), delimiter="\t", ndmin=2).T
+
+    # As Bonsai does with rescale_by_var: divide each marker by its true standard
+    # deviation (measurement noise taken out). Done once for all cells, so that
+    # every part uses the same scale.
+    def true_variance(m, v):
+        def cost(log_g):
+            w = 1 / (v + np.exp(log_g))
+            return (-np.log(w) + w * (m - (w * m).sum() / w.sum()) ** 2).sum()
+        top = np.log(m.var() + 1e-12)
+        return np.exp(minimize_scalar(cost, bounds=(top - 14, top + 2), method="bounded").x)
+    scale = np.sqrt([true_variance(x[:, g], sd[:, g] ** 2) for g in range(x.shape[1])])
+
+    def one_run(folder, n_procs):
+        run_args = argparse.Namespace(**vars(args))
+        run_args.n_procs = n_procs
+        config, results = os.path.join(folder, "config.yaml"), os.path.join(folder, "results")
+        write_config(run_args, config, os.path.join(folder, "data"), results, rescale_by_var=False)
+        log = os.path.join(folder, "log.txt")
+        try:
+            return run_bonsai(run_args, config, results, log)
+        except Exception:
+            shutil.copy(log, os.path.join(scratch, "bonsai_log.txt"))
+            raise
+
+    tree = bp.ParallelBonsai(x / scale, sd / scale, os.path.join(scratch, "parts"), one_run,
+                             args.parallel_cpus, args.parallel_part, args.parallel_backbone).build()
+    final_folder = os.path.join(scratch, "final_parallel")
+    names = bp.write_tree(tree, cell_ids, final_folder)
+    return tree, names, final_folder
+
+
+# Bonsai-scout's equal-daylight layout is used up to this many cells.
+MAX_DAYLIGHT_CELLS = 5000
 
 
 def read_final_tree(final_folder):
@@ -298,10 +348,17 @@ def main():
         t0 = time.time()
         config_path = os.path.join(scratch, "cytogater_config.yaml")
         with open(os.path.join(data_folder, "cellID.txt")) as f:
-            n_cells = sum(1 for line in f if line.strip())
+            cell_ids = [line.strip() for line in f if line.strip()]
+        n_cells = len(cell_ids)
         write_config(args, config_path, data_folder, bonsai_results)
+        rows = None
         try:
-            if 0 < args.backbone_cells < n_cells:
+            if args.parallel_cpus > 0 and n_cells > 1.5 * args.parallel_part and n_cells > args.parallel_backbone:
+                tree, names, final_folder = run_parallel(args, data_folder, scratch, cell_ids)
+                if n_cells > MAX_DAYLIGHT_CELLS:
+                    from bonsai_parallel import equal_angle_rows
+                    rows = equal_angle_rows(tree, names)
+            elif 0 < args.backbone_cells < n_cells:
                 final_folder = run_backbone(args, config_path, bonsai_results, log_path, n_cells)
             else:
                 final_folder = run_bonsai(args, config_path, bonsai_results, log_path)
@@ -309,17 +366,18 @@ def main():
             if os.path.exists(log_path):
                 shutil.copy(log_path, os.path.join(args.results_folder, "bonsai_log.txt"))
         timing["bonsai"] = time.time() - t0
-        postprocess(args, final_folder, out_dir, timing)
+        postprocess(args, final_folder, out_dir, timing, rows)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def postprocess(args, final_folder, out_dir, timing):
+def postprocess(args, final_folder, out_dir, timing, rows=None):
     with open(os.path.join(args.data_folder, "cellID.txt")) as f:
         cell_ids = [line.strip() for line in f if line.strip()]
 
     t0 = time.time()
-    rows = layout_tree(final_folder, bool(args.equal_daylight))
+    if rows is None:
+        rows = layout_tree(final_folder, bool(args.equal_daylight))
     timing["layout"] = time.time() - t0
     with open(os.path.join(out_dir, "nodes.csv"), "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))

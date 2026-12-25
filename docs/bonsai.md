@@ -51,16 +51,18 @@ notification repeats it whenever the settings change. Measured on a 7-marker PBM
 |---|---|
 | 500 | about 2 minutes |
 | 1,000 | about 6 minutes (4 cores) |
-| 2,000 | about 7 minutes (backbone mode) |
-| 5,000 | about 30 minutes (backbone mode) |
-| 10,000 | about 1.5 hours (estimate) |
+| 3,000 | about 2 minutes (built in parts, 16-CPU server) |
+| 50,000 | about 9 minutes (built in parts, 16-CPU server) |
 
 To keep it practical:
 
 - **Stop after SPR (default)**: skips Bonsai's last refinement stage, about a third of the run
   time. Clusters matched the fully refined tree's in tests. Tick **Full refinement** to run it.
-- **Backbone mode (above 1,000 cells)**: Bonsai builds the full tree on 500 cells and adds the
-  rest to it, as the paper does for its largest datasets.
+- **Built in parts (above 1,000 cells)**: Bonsai solves parts of the tree at the same time on all
+  CPU cores and CytoGateR joins them. This is not the paper's method, and the result is approximate.
+  On 1,000 cells its clusters agreed only partly with full Bonsai's (adjusted Rand index 0.74 at 4
+  clusters, 0.49 at 8), while full Bonsai repeated itself exactly. Keep to 1,000 cells or fewer when
+  the clusters must be full Bonsai's.
 - Use 300-500 cells to explore and more for a final figure. Populations under about 1% of
   events may have no cells in a small sample.
 
@@ -73,6 +75,9 @@ analysed event. **Download** saves one row per event (event number, cluster). A 
 file took about 8 seconds.
 
 ## Open decisions
+
+- **Trees above 1,000 cells** are built in parts, which is CytoGateR's own approximation of Bonsai
+  (see Run time). Is that acceptable for published results?
 
 For Dr. Helmy:
 
