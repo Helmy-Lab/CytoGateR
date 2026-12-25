@@ -66,8 +66,7 @@ rawDataModuleUI <- function(id) {
           div(class = "alert alert-info", style = "margin-top: 8px; font-size: 12px;",
               icon("microchip"), strong(" Tested limits: "),
               "files with more than 500,000 events are automatically subsampled on load to protect memory. ",
-              "Maximum panel size and total event count are benchmarked on the deployment hardware - ",
-              "see Methods. Replace the figures here once you have run the §7 benchmark on your machine."),
+              "A 5,000,000-event, 16-channel file (320 MB) has been tested; the upload limit is 500 MB."),
           
           # Marker Selection UI
           uiOutput(ns("markerSelectUI"))
@@ -209,8 +208,8 @@ rawDataModuleUI <- function(id) {
               tags$small(
                 style = "color:#6c757d;",
                 tags$strong("Tested limits: "),
-                "verified up to 500 MB per FCS file and ~1,000,000 events on ",
-                "16 GB RAM. Larger files may load but are not performance-tested."
+                "uploads up to 500 MB per file; tested with a 5,000,000-event, ",
+                "16-channel FCS file (320 MB)."
               )
             ),
             column(5,
@@ -1589,15 +1588,9 @@ rawDataModuleServer <- function(id, app_state) {
           }
           
           if ("MDS" %in% methods) {
-            # Hard cap MDS at 5000 events — distance matrix is O(N^2) in memory.
-            # 50,000 events would require ~20GB RAM without this guard.
-            mds_mat <- preprocessing_results$scaled_data
-            if (nrow(mds_mat) > 5000) {
-              mds_mat <- mds_mat[sample(nrow(mds_mat), 5000), ]
-            }
-            mds_out <- cmdscale(dist(mds_mat), k = 2)
+            mds_out <- classicalMDS(preprocessing_results$scaled_data)
             results$mds <- data.frame(mds1 = mds_out[, 1], mds2 = mds_out[, 2])
-            rm(mds_out, mds_mat); gc(verbose = FALSE)
+            rm(mds_out)
           }
           
           results
@@ -1723,6 +1716,7 @@ rawDataModuleServer <- function(id, app_state) {
         list(
           scaled_data = processedData()$scaled_data,
           markers     = input$selectedMarkers,
+          descriptions = markerDescriptions(fcsMeta(), input$selectedMarkers),
           population_reference = processedData()$population_reference
         )
       }),
@@ -1740,25 +1734,15 @@ rawDataModuleServer <- function(id, app_state) {
       metrics <- list()
       
       if (!is.null(results$tsne)) {
-        tsne_kl <- tryCatch({
-          original_dist  <- dist(scale(results$scaled_data))
-          embedding_dist <- dist(as.matrix(results$tsne))
-          original_dist  <- original_dist  / max(original_dist)
-          embedding_dist <- embedding_dist / max(embedding_dist)
-          mean((as.matrix(original_dist) - as.matrix(embedding_dist))^2)
-        }, error = function(e) NA)
+        tsne_kl <- tryCatch(embeddingDistanceMetrics(results$scaled_data, results$tsne)$error,
+                             error = function(e) NA)
         
         metrics$tsne <- list(kl_divergence = round(tsne_kl, 4), perplexity = input$perplexity)
       }
       
       if (!is.null(results$umap)) {
-        umap_trust <- tryCatch({
-          original_dist  <- dist(scale(results$scaled_data))
-          embedding_dist <- dist(as.matrix(results$umap))
-          original_dist  <- original_dist  / max(original_dist)
-          embedding_dist <- embedding_dist / max(embedding_dist)
-          cor(as.vector(as.matrix(original_dist)), as.vector(as.matrix(embedding_dist)))
-        }, error = function(e) NA)
+        umap_trust <- tryCatch(embeddingDistanceMetrics(results$scaled_data, results$umap)$correlation,
+                             error = function(e) NA)
         
         metrics$umap <- list(trustworthiness = round(umap_trust, 4), n_neighbors = input$n_neighbors)
       }
@@ -1774,13 +1758,8 @@ rawDataModuleServer <- function(id, app_state) {
       }
       
       if (!is.null(results$mds)) {
-        mds_stress <- tryCatch({
-          original_dist  <- dist(scale(results$scaled_data))
-          embedding_dist <- dist(as.matrix(results$mds))
-          original_dist  <- original_dist  / max(original_dist)
-          embedding_dist <- embedding_dist / max(embedding_dist)
-          mean((as.matrix(original_dist) - as.matrix(embedding_dist))^2)
-        }, error = function(e) NA)
+        mds_stress <- tryCatch(embeddingDistanceMetrics(results$scaled_data, results$mds)$error,
+                             error = function(e) NA)
         
         metrics$mds <- list(stress = round(mds_stress, 4), method = "Classical MDS")
       }
@@ -2601,7 +2580,7 @@ rawDataModuleServer <- function(id, app_state) {
         removeNotification("label_all_msg")
         out$csv <- out_csv
         allEventLabels(out)
-        showNotification(paste("Clustered", format(out$n_labelled, big.mark = ","), "of",
+        showNotification(paste("Clustered", format(out$n_labelled, big.mark = ",", scientific = FALSE), "of",
                                format(out$n_events, big.mark = ","), "events in",
                                round(out$seconds), "s"), type = "message", duration = 5)
       }) %...!% (function(err) {
@@ -2619,10 +2598,10 @@ rawDataModuleServer <- function(id, app_state) {
       counts$Percent <- round(100 * counts$Events / sum(counts$Events), 2)
       tagList(
         br(),
-        p(format(out$n_labelled, big.mark = ","), " of ", format(out$n_events, big.mark = ","),
+        p(format(out$n_labelled, big.mark = ",", scientific = FALSE), " of ", format(out$n_events, big.mark = ","),
           " events clustered in ", round(out$seconds, 1), " s.",
           if (isTRUE(out$n_excluded > 0))
-            paste0(" ", format(out$n_excluded, big.mark = ","),
+            paste0(" ", format(out$n_excluded, big.mark = ",", scientific = FALSE),
                    " events were removed by the live/dead filter or the gate and have no cluster.")),
         renderTable(counts, digits = 2),
         downloadButton(session$ns("downloadAllEventLabels"), "Download cluster of every event (CSV)")

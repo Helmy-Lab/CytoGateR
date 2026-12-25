@@ -203,7 +203,6 @@ runClustering <- function(marker_data, method, params = list()) {
                                         n_clusters = params$n_clusters %||% 8,
                                         n_cells = params$n_cells %||% 500,
                                         full_refinement = isTRUE(params$full_refinement),
-                                        backbone_cells = params$backbone_cells %||% 0,
                                         config = params$bonsai_config %||% getBonsaiConfig()),
          stop("Unsupported clustering method"))
 }
@@ -233,15 +232,69 @@ scaleReference <- function(reference, scaled) {
        sd   = reference$sd[m] / scale_by)
 }
 
+# The marker a channel label names, e.g. "CD3 FITC FITC-A" -> "CD3",
+# "FL11-A - MHC II AF647" -> "MHCII", "CD45RA-PE-Cy7" -> "CD45RA". Labels that
+# name no marker used by the templates, or more than one, come back unmapped
+# (upper case), so they match no template.
+canonicalMarker <- function(label) {
+  patterns <- c(CD3 = "CD3", CD4 = "CD4", CD8 = "CD8A?", CD14 = "CD14", CD19 = "CD19",
+                CD45RA = "CD45RA", CCR7 = "CCR7", CXCR3 = "CXCR3", CXCR5 = "CXCR5",
+                BCL6 = "BCL[- ]?6", FOXP3 = "FOXP3", KI67 = "KI[- ]?67",
+                MHCII = "MHC[- ]?(CLASS[- ]?)?II", LIVEDEAD = "LIVE.?DEAD|L/?D|VIABILITY")
+  label <- toupper(trimws(label))
+  hit <- vapply(patterns, function(p)
+    grepl(paste0("(^|[^A-Z0-9])(", p, ")([^A-Z0-9]|$)"), label), logical(1))
+  if (sum(hit) == 1) names(patterns)[hit] else label
+}
+
+# The file's own marker description ($PnS) for each channel, "" where the file
+# has none (always for CSV/TSV data).
+markerDescriptions <- function(flow_data, channels) {
+  if (!methods::is(flow_data, "flowFrame")) return(rep("", length(channels)))
+  p <- flowCore::pData(flowCore::parameters(flow_data))
+  desc <- as.character(p$desc)[match(channels, p$name)]
+  ifelse(is.na(desc), "", desc)
+}
+
+# Classical MDS on Euclidean distances. It gives the same coordinates as PCA
+# without scaling (up to sign), so no distance matrix is needed:
+# cmdscale(dist(x)) took almost 2 minutes and n^2 memory at 5,000 events.
+classicalMDS <- function(x) {
+  scores <- stats::prcomp(as.matrix(x), center = TRUE, scale. = FALSE)$x
+  if (ncol(scores) < 2) scores <- cbind(scores, 0)
+  unname(scores[, 1:2, drop = FALSE])
+}
+
+# How well a 2-D embedding keeps the distances between events: mean squared
+# error and correlation of the distances (each scaled to a maximum of 1). Uses
+# at most max_points evenly spaced events: it runs in the main Shiny process, and
+# all pairs of 50,000 events would need more memory than the server has.
+embeddingDistanceMetrics <- function(data, embedding, max_points = 2000) {
+  data <- as.matrix(data)
+  embedding <- as.matrix(embedding)
+  if (nrow(data) > max_points) {
+    keep <- round(seq(1, nrow(data), length.out = max_points))
+    data <- data[keep, , drop = FALSE]
+    embedding <- embedding[keep, , drop = FALSE]
+  }
+  a <- as.vector(stats::dist(scale(data)))
+  b <- as.vector(stats::dist(embedding))
+  a <- a / max(a)
+  b <- b / max(b)
+  list(error = mean((a - b)^2), correlation = stats::cor(a, b))
+}
+
 #' @param reference NULL to score each marker relative to the clusters (mean
 #'   and SD of the cluster centres), or list(mean, sd) named by marker, in the
 #'   units of cluster_centers (populationReference() + scaleReference()), to
 #'   score it relative to that population.
+#' @param descriptions what each entry of marker_names measures, from the file
+#'   (markerDescriptions()); NULL or empty entries fall back to marker_names.
 identify_cell_populations <- function(cluster_centers, marker_names,
                                       high_threshold = 0.5,
                                       low_threshold = -0.4,
                                       min_confidence = 0.3,
-                                      reference = NULL) {
+                                      reference = NULL, descriptions = NULL) {
 
   # Create results dataframe
   results <- data.frame(
@@ -353,77 +406,15 @@ identify_cell_populations <- function(cluster_centers, marker_names,
     )
   )
 
-  # Function to clean and standardize marker names
-  clean_marker_name <- function(name) {
-    # Convert to uppercase
-    name <- toupper(name)
-
-    # Remove common prefixes/suffixes and special characters
-    name <- gsub("FL[0-9]+-[A-Z]+ *- *", "", name)
-    name <- gsub(" +[A-Z0-9]+(-[A-Z0-9]+)*$", "", name)
-    name <- gsub("[-_\\s]+", "", name)
-
-    return(name)
+  # Which marker each channel measures: the file's description when it has one,
+  # else the channel name. Channel numbers are never used: FL5-A is CD3 in one
+  # panel and something else in the next.
+  labels <- as.character(marker_names)
+  if (!is.null(descriptions)) {
+    described <- !is.na(descriptions) & nzchar(trimws(descriptions))
+    labels[described] <- as.character(descriptions)[described]
   }
-
-  # Manual mapping for the specific markers in your dataset
-  manual_mapping <- list(
-    # Original channel names
-    "FL5-A - CD3 FITC FITC-A" = "CD3",
-    "FL13-A - CD4 APCCy7 APC-A750-A" = "CD4",
-    "FL11-A - MHC II AF647 APC-A" = "MHCII",
-    "FL12-A - Foxp3 A700 APC-A700-A" = "FOXP3",
-    "FL1-A - CXCR5 BV421 PB450-A" = "CXCR5",
-    "FL6-A - CXCR3 PE PE-A" = "CXCR3",  # Added CXCR3 marker
-    "FL7-A - BCl6 PE PE-A" = "BCL6",
-    "FL10-A - Ki67 PECy7 PC7-A" = "KI67",
-    "FL3-A - Live Dead BV570 Violet610-A" = "LIVEDEAD",
-
-    # Channel numbers alone
-    "FL5-A" = "CD3",
-    "FL13-A" = "CD4",
-    "FL11-A" = "MHCII",
-    "FL12-A" = "FOXP3",
-    "FL1-A" = "CXCR5",
-    "FL6-A" = "CXCR3",  # Added CXCR3 marker
-    "FL7-A" = "BCL6",
-    "FL10-A" = "KI67",
-    "FL3-A" = "LIVEDEAD",
-
-    # Direct marker names
-    "CD3" = "CD3",
-    "CD4" = "CD4",
-    "MHC" = "MHCII",
-    "FOXP3" = "FOXP3",
-    "CXCR5" = "CXCR5",
-    "CXCR3" = "CXCR3",  # Added CXCR3 marker
-    "BCL6" = "BCL6",
-    "KI67" = "KI67",
-    "DEAD" = "LIVEDEAD",
-
-    # PBMC memory/lineage panel (test_PBMC_10k.fcs) -- exact $PnN channel
-    # names, mapped directly since clean_marker_name()'s suffix-stripping
-    # regex requires a space before the fluorophore tag and these are
-    # hyphenated with no space (e.g. "CD3-FITC", not "CD3 FITC").
-    "CD3-FITC"      = "CD3",
-    "CD4-PE"        = "CD4",
-    "CD8-APC"       = "CD8",
-    "CD19-BV421"    = "CD19",
-    "CD14-PerCP"    = "CD14",
-    "LD-BV510"      = "LIVEDEAD",
-    "CD45RA-PE-Cy7" = "CD45RA",
-    "CCR7-APC-H7"   = "CCR7"
-  )
-
-  # Apply standardization to marker names
-  normalized_markers <- sapply(marker_names, clean_marker_name)
-
-  # Map markers using our manual mapping
-  mapped_markers <- sapply(seq_along(marker_names), function(i) {
-    raw <- marker_names[i]
-    norm <- normalized_markers[i]
-    manual_mapping[[raw]] %||% manual_mapping[[norm]] %||% norm
-  })
+  mapped_markers <- vapply(labels, canonicalMarker, character(1), USE.NAMES = FALSE)
 
   # z-scores of each marker: against the reference population when given,
   # else across the clusters

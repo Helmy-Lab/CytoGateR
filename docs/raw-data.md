@@ -215,7 +215,7 @@ An optimized visualization mode that displays multiple markers simultaneously in
 
 ### Bonsai
 - Builds a tree with one leaf per cell from a random sample of events ([de Groot et al., *Nature Biotechnology* 2026](https://www.nature.com/articles/s41587-026-03220-2)), cuts it into clusters, and gives every other event the cluster of its nearest sampled cell
-- **Number of clusters** and **Cells used to build the tree** (default 500). The panel shows the estimated run time; large trees take hours
+- **Number of clusters** and **Cells used to build the tree** (default 500). The panel shows the estimated run time; above 1,000 cells the tree is built in parts and is approximate (see the Bonsai page)
 - **Full refinement**: off by default (stops after Bonsai's SPR stage, about a third faster)
 - Results appear in the **Bonsai Tree** tab, which can also cluster every event of the original file ("Cluster all N events")
 - Needs a one-time Python setup. See [Bonsai](bonsai.html)

@@ -151,9 +151,9 @@ clusteringModuleServer <- function(id, input_data, app_state) {
           helpText("No upper limit, but the tree cannot have more cells than the analysis kept",
                    "('Number of events to analyze'). Run time grows quickly with cells: check",
                    "the estimate below."),
-          helpText(paste0("Above ", BONSAI_DIRECT_MAX, " cells, Bonsai builds the tree on ",
-                          BONSAI_BACKBONE_CELLS, " cells and adds the rest to it (the paper's",
-                          " backbone mode for large datasets).")),
+          helpText(paste0("Above ", BONSAI_DIRECT_MAX, " cells, the tree is built in parts on all CPU",
+                          " cores at once and joined: much faster, but approximate. Its clusters can",
+                          " differ from those of a full Bonsai tree.")),
           checkboxInput(session$ns("bonsaiFullRefinement"), "Full refinement (slower)", value = FALSE),
           helpText("Off: stops after Bonsai's SPR stage, about a third faster; clusters matched",
                    "the fully refined tree's in tests. On: also runs the final reordering stage."),
@@ -176,9 +176,9 @@ clusteringModuleServer <- function(id, input_data, app_state) {
 
     bonsaiEstimateText <- reactive({
       n <- bonsaiCellsToUse()
+      config <- getBonsaiConfig()
       secs <- estimateBonsaiSeconds(n, full_refinement = isTRUE(input$bonsaiFullRefinement),
-                                    backbone_cells = bonsaiBackboneCells(n),
-                                    cores = getBonsaiConfig()$cores)
+                                    cores = config$cores, cpus = config$cpus)
       paste0("Estimated Bonsai run time for ", format(n, big.mark = ","), " cells: about ",
              formatDuration(secs), ".")
     })
@@ -254,6 +254,7 @@ clusteringModuleServer <- function(id, input_data, app_state) {
       # Capture everything the worker needs before leaving the reactive context
       marker_data  <- data$scaled_data
       marker_names <- data$markers
+      marker_desc  <- data$descriptions  # marker names stored in the file ($PnS)
       pop_reference <- data$population_reference  # set when a gate was applied
       method       <- input$clusterMethod
       
@@ -280,7 +281,6 @@ clusteringModuleServer <- function(id, input_data, app_state) {
         }
         params$n_clusters <- max(2L, min(30L, as.integer(input$bonsaiClusters)))
         params$n_cells    <- bonsaiCellsToUse()
-        params$backbone_cells <- bonsaiBackboneCells(params$n_cells)
         params$full_refinement <- isTRUE(input$bonsaiFullRefinement)
         # Read here, in the main session: options() are not copied to workers.
         params$bonsai_config <- getBonsaiConfig()
@@ -324,7 +324,8 @@ clusteringModuleServer <- function(id, input_data, app_state) {
               high_threshold = high_threshold,
               low_threshold  = low_threshold,
               min_confidence = min_confidence,
-              reference      = pop_reference
+              reference      = pop_reference,
+              descriptions   = marker_desc
             )
           }
 

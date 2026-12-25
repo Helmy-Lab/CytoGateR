@@ -1073,13 +1073,9 @@ batchAnalysisModuleServer <- function(id, app_state) {
               rm(pca_result, num_components); gc(verbose = FALSE)
               
             } else if (settings$dim_red_method == "MDS") {
-              data_matrix <- as.matrix(preprocess_results$scaled_data)
-              dist_matrix <- dist(data_matrix)
-              mds_result  <- cmdscale(dist_matrix, k = 2)
+              mds_result  <- classicalMDS(preprocess_results$scaled_data)
               reduced_data <- data.frame(dim1 = mds_result[, 1], dim2 = mds_result[, 2])
-              
-              # MEMORY OPTIMIZATION: distance matrices are O(N^2) -- clear promptly
-              rm(data_matrix, dist_matrix, mds_result); gc(verbose = FALSE)
+              rm(mds_result)
             }
             
             # Create plot data
@@ -1126,7 +1122,8 @@ batchAnalysisModuleServer <- function(id, app_state) {
                 high_threshold = settings$high_threshold,
                 low_threshold  = settings$low_threshold,
                 min_confidence = settings$min_confidence,
-                reference      = preprocess_results$population_reference
+                reference      = preprocess_results$population_reference,
+                descriptions   = preprocess_results$descriptions
               )
 
               if (!is.null(populations)) {
@@ -1176,6 +1173,7 @@ batchAnalysisModuleServer <- function(id, app_state) {
                 sampled_data    = pr$sampled_data,
                 sampled_indices = pr$sampled_indices,
                 population_reference = pr$population_reference,
+                descriptions    = markerDescriptions(fd, batch_settings$selected_markers),
                 metrics         = pr$metrics
               )
             )

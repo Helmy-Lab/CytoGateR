@@ -93,3 +93,27 @@ test_that("preprocessFlowData() gives the reference in the units of scaled_data"
   expect_true(all(abs(ref$mean) < 0.1))
   expect_true(all(abs(ref$sd - 1) < 0.1))
 })
+
+test_that("channel numbers never decide a label; the file's descriptions do", {
+  # A panel where FL5-A is not CD3 and FL11-A is not MHCII (both were once
+  # hard-coded): NK cells came out as "Total T cells".
+  d <- make_pops()
+  s <- scale(d$x)
+  fl <- c("FL1-A", "FL2-A", "FL5-A", "FL11-A")
+  colnames(s) <- fl
+  centres <- centres_of(s, d$truth)
+  with_desc <- identify_cell_populations(centres, fl, descriptions = c("CD3", "CD4", "CD8", "CD19"))
+  expect_equal(setNames(with_desc$Population, rownames(centres)), EXPECTED[rownames(centres)])
+  without <- identify_cell_populations(centres, fl, descriptions = rep("", 4))
+  expect_true(all(without$Population == "Unknown"))
+})
+
+test_that("canonicalMarker() reads marker names out of channel labels", {
+  labels <- c("CD3 FITC FITC-A" = "CD3", "FL11-A - MHC II AF647 APC-A" = "MHCII",
+              "FL7-A - BCl6 PE PE-A" = "BCL6", "FL12-A - Foxp3 A700 APC-A700-A" = "FOXP3",
+              "CD45RA-PE-Cy7" = "CD45RA", "CCR7-APC-H7" = "CCR7", "CD8a" = "CD8",
+              "LD-BV510" = "LIVEDEAD", "Live Dead BV570" = "LIVEDEAD",
+              "CD45" = "CD45", "CD38" = "CD38", "CD14/CD19 dump" = "CD14/CD19 DUMP",
+              "FL5-A" = "FL5-A")
+  for (l in names(labels)) expect_equal(canonicalMarker(l), labels[[l]], info = l)
+})
