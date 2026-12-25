@@ -15,3 +15,5 @@
 **/.Renviron
 **/.RData
 **/.Rhistory
+# The tests' sample file, copied into the test image only.
+!tests/testthat/test_PBMC_10k_v2.fcs

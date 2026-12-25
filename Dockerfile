@@ -23,7 +23,8 @@ WORKDIR /opt/cytogater
 COPY dependencies.R install_packages.R ./
 RUN apt-get update && Rscript install_packages.R && rm -rf /var/lib/apt/lists/* /tmp/*
 
-RUN useradd --create-home --uid 10001 cytogater
+# Bonsai creates a "data" folder next to its code, so /opt/data must be writable.
+RUN useradd --create-home --uid 10001 cytogater && install -d -o cytogater /opt/data
 COPY app.R global.R ./
 COPY R ./R
 COPY python ./python
@@ -45,6 +46,8 @@ USER cytogater
 CMD ["Rscript", "-e", "testthat::test_dir('tests/testthat', stop_on_failure = TRUE)"]
 
 FROM base AS app
+# bspm (installs R packages through apt) is only for building; it warns at every start.
+RUN sed -i "/bspm/d" /etc/R/Rprofile.site
 USER cytogater
 EXPOSE 3838
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s \

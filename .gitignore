@@ -167,3 +167,8 @@ visualization_module - mds added.R
 
 # Python bytecode (python/cytogater_bonsai.py)
 __pycache__/
+
+# Terraform (deploy/aws/terraform)
+.terraform/
+*.tfbackend
+*.tfplan

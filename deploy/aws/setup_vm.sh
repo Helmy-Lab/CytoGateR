@@ -97,6 +97,8 @@ if [[ -f "$BONSAI_DIR/bonsai/bonsai_main.py" ]]; then
     "$BONSAI_ENV/bin/pip" install --upgrade pip
     "$BONSAI_ENV/bin/pip" install -r "$BONSAI_DIR/requirements.txt" mpi4py==4.0.0
   fi
+  # Bonsai creates a "data" folder next to its code.
+  install -d -o "$APP_USER" -g "$APP_USER" "$(dirname "$BONSAI_DIR")/data"
   BONSAI_FOUND=1
 else
   echo "No $BONSAI_DIR/bonsai/bonsai_main.py: skipping Bonsai. The other four methods work."

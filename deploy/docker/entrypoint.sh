@@ -6,6 +6,7 @@ set -euo pipefail
 cpus=$(nproc)
 export CYTOGATER_WORKERS="${CYTOGATER_WORKERS:-$(( cpus / 2 > 2 ? cpus / 2 : 2 ))}"
 export CYTOGATER_BONSAI_CORES="${CYTOGATER_BONSAI_CORES:-$(( cpus > 4 ? 4 : cpus ))}"
+export CYTOGATER_BONSAI_CPUS="${CYTOGATER_BONSAI_CPUS:-$cpus}"
 if [[ -z "${CYTOGATER_BONSAI_REPO:-}" && -f /opt/bonsai/bonsai/bonsai_main.py ]]; then
   export CYTOGATER_BONSAI_REPO=/opt/bonsai
 fi
