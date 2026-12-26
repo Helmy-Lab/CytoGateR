@@ -42,12 +42,14 @@ All heavy computation (clustering, dimensionality reduction, Bonsai tree) uses `
    request; a red notification shows the estimated run time). Above 1,000 cells the tree is
    built in parts on all CPUs and joined (`python/bonsai_parallel.py`, 2026-12-23, our own
    approximation, Bonsai unmodified). Fits as well as full Bonsai but clusters agree only partly
-   (ARI 0.74 at 4 clusters, 0.49 at 8, 1,000 cells).
+   (ARI 0.62 at 4 clusters, 0.77 at 8, 1,000 cells).
 2. Bonsai input: scaled marker values per cell; error bar per marker = local resolution from
    nearest-neighbour differences (`estimateMarkerNoise()`, fixed 5,000-event sample).
 3. `python/cytogater_bonsai.py` runs `bonsai/bonsai_main.py`, lays the tree out with
    Bonsai-scout's equal-angle/equal-daylight code, and cuts it into `n_clusters` with
-   Bonsai's `get_min_pdists_clustering_from_nwk_str()`.
+   Bonsai's `get_min_pdists_clustering_from_nwk_str(footfall=True)`. The default score split big
+   populations on large trees (2026-12-25, measurements in `docs/bonsai.md`). Raising the noise
+   estimate was tried and rejected: it damaged the tree.
 4. Other events take the cluster of their nearest sampled cell (FNN).
 The result has the usual `cluster_ids`/`centers`/`method` plus `$bonsai` (tree nodes + layout,
 sampled cells). The "Bonsai Tree" tab plots it with `plotBonsaiTreePlotly()`.

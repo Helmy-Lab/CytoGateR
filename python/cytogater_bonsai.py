@@ -12,7 +12,8 @@ Python interpreter of a Bonsai environment. Steps:
      used for the figures in the paper.
   4. Cut the tree into n_clusters with Bonsai's tree-based clustering
      (downstream_analyses/get_clusters_max_diameter.py,
-     get_min_pdists_clustering_from_nwk_str), as offered in Bonsai-scout.
+     get_min_pdists_clustering_from_nwk_str) and its footfall score, as offered
+     in Bonsai-scout.
 
 Writes, under <results_folder>/cytogater/:
   nodes.csv     node_id, x, y, is_leaf, parent_id, edge_length (one row per tree node)
@@ -303,8 +304,14 @@ def cluster_tree(final_folder, cell_ids, n_clusters):
         nwk_str = f.read().strip()
     if n_clusters < 2:
         return {cid: 1 for cid in cell_ids}
+    # footfall=True cuts the edge with the largest (cells on one side) * (cells on
+    # the other) * (edge length). The default score adds the distances within each
+    # side, which on large trees splits a big population before separating two
+    # small ones: seven simulated cell types, 500,000 cells, 7 clusters gave an
+    # adjusted Rand index of 0.77 with the default score and 1.00 with footfall.
+    # On PBMC, clusters from separate samples agreed better too (docs/bonsai.md).
     all_clusterings, _ = get_min_pdists_clustering_from_nwk_str(
-        tree_nwk_str=nwk_str, n_clusters=n_clusters, cell_ids=cell_ids, verbose=False)
+        tree_nwk_str=nwk_str, n_clusters=n_clusters, cell_ids=cell_ids, verbose=False, footfall=True)
     # The last entry is the clustering with the most clusters reached.
     clusters = list(all_clusterings.values())[-1]
     # Number clusters by size, largest first, so labels are stable across runs.

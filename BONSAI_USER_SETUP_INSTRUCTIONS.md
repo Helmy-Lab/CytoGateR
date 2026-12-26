@@ -104,6 +104,9 @@ the other methods.
   (`estimateMarkerNoise()`). Differences of about that size are treated as noise.
 - **Settings:** `zscore_cutoff: -1` (keep every marker), `use_knn: 5` and
   `nnn_n_randommoves: 100` (faster than Bonsai's defaults of 10 and 1000).
+- **Clusters:** cut from the tree with Bonsai's footfall score, not its default score (reasons and
+  measurements in [`docs/bonsai.md`](docs/bonsai.md#how-well-it-works)). The comparisons of
+  stages below used the default score.
 
 ## Making it faster
 
@@ -151,7 +154,8 @@ The backbone rows are the old method. Built in parts, on 16 vCPUs (AWS m7i.4xlar
 | 3,000 | ~2 min (117 s) |
 | 50,000 | ~9 min (553 s) |
 
-Agreement with full Bonsai on 1,000 PBMC cells (8 markers), adjusted Rand index, 1 = same clusters:
+Agreement with full Bonsai on 1,000 PBMC cells (8 markers), adjusted Rand index, 1 = same clusters.
+Measured with Bonsai's default cut, which CytoGateR used until 2026-12-25:
 
 | Clusters | Full Bonsai, cells reordered | Tree built in parts | Old backbone mode (one run) |
 |---|---|---|---|
@@ -159,6 +163,9 @@ Agreement with full Bonsai on 1,000 PBMC cells (8 markers), adjusted Rand index,
 | 6 | 1.00 | 0.66 | 0.53 |
 | 8 | 1.00 | 0.49 | 0.34 |
 | 12 | 1.00 | 0.40 | 0.28 |
+
+With the footfall cut used now, a tree built in parts agreed with unmodified Bonsai at 0.62, 0.85,
+0.77 and 0.74 for 4, 6, 8 and 12 clusters (one run).
 
 The likelihood of the tree built in parts was as good as full Bonsai's (0.90-0.96 per cell against
 0.91-0.92), so the trees fit equally well but are cut into different clusters. For clusters that

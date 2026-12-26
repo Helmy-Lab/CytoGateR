@@ -125,6 +125,41 @@ test_that("a tree built in parts holds every sampled cell and the same clusters"
   expect_gte(ari(res$cluster_ids, blobs$truth), 0.9)
 })
 
+test_that("the tree is cut between populations, not inside a big one", {
+  skip_if_no_bonsai()
+  # 60 cells of one population with a barely visible division (edges of 0.05), and
+  # two populations of 6 cells far apart (edges of 2). Bonsai's default score
+  # cuts the 60 in half and leaves the two small populations together.
+  clump <- function(p, n) paste0("(", paste0(p, seq_len(n), ":1", collapse = ","), ")", p)
+  dir <- tempfile("cut")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE))
+  writeLines(sprintf("((%s:0.05,%s:0.05)ab:2,(%s:2,%s:2)cd:2)root;",
+                     clump("a", 30), clump("b", 30), clump("c", 6), clump("d", 6)),
+             file.path(dir, "tree.nwk"))
+  config <- getBonsaiConfig()
+  use_wsl <- nzchar(config$wsl_distro)
+  path_arg <- if (use_wsl) toWslPath else normalizePath
+  script <- file.path(dir, "cut.py")
+  writeLines(c(
+    "import sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "import cytogater_bonsai as cb",
+    "cb.prepare_imports(sys.argv[2])",
+    "ids = [p + str(i + 1) for p, n in (('a', 30), ('b', 30), ('c', 6), ('d', 6)) for i in range(n)]",
+    "found = cb.cluster_tree(sys.argv[3], ids, 3)",
+    "print('CUT ' + ' '.join(str(found[i]) for i in ids))"
+  ), script)
+  args <- shQuote(c(path_arg(script), path_arg(dirname(bonsaiRunnerScript())), config$repo, path_arg(dir)))
+  out <- if (use_wsl) {
+    system2("wsl.exe", wslCommand(config$wsl_distro, c(shQuote(config$python), args)), stdout = TRUE)
+  } else {
+    system2(config$python, args, stdout = TRUE)
+  }
+  found <- strsplit(sub("^CUT ", "", grep("^CUT ", out, value = TRUE)), " ")[[1]]
+  expect_equal(ari(found, rep(c("ab", "c", "d"), c(60, 6, 6))), 1)
+})
+
 test_that("formatDuration gives readable run times", {
   expect_equal(formatDuration(45), "45 seconds")
   expect_equal(formatDuration(600), "10 minutes")

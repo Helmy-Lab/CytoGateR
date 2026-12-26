@@ -115,6 +115,11 @@ bonsaiRunnerScript <- function() {
 # by construction, so this is smaller than the spread within a population:
 # Bonsai treats differences of about this size as noise and resolves
 # structure above it.
+# It is lower than the true noise within well-separated populations (simulated:
+# 0.12 against 0.28) and higher on continuous data (0.32 against 0.20). Using a
+# random one of the 30 or 100 nearest neighbours instead was tried and rejected
+# (2026-12-25): on a simulated tree with 100 markers Bonsai then found 0.52 and
+# 0.36 of the true branches instead of 0.89, and clusters were no better.
 # It is computed on a fixed sample of up to max_events events, so it is the
 # same however many cells are later sent to Bonsai.
 estimateMarkerNoise <- function(marker_data, max_events = 5000, seed = 1) {

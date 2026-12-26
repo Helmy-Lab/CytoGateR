@@ -28,7 +28,8 @@ on individual events, as in the paper:
    marker values. Each marker's error bar is the data's local resolution, estimated from
    nearest-neighbour differences.
 3. The tree is laid out with Bonsai-scout's equal-daylight layout, as in the paper's figures, and
-   cut into the requested number of clusters with Bonsai's own tree-based clustering.
+   cut into the requested number of clusters with Bonsai's own tree-based clustering (its
+   "footfall" score, see [How well it works](#how-well-it-works)).
 4. Every other event gets the cluster of its nearest sampled cell.
 
 The **Bonsai Tree** tab shows the tree, one dot per cell, coloured by cluster, identified
@@ -60,11 +61,32 @@ To keep it practical:
   time. Clusters matched the fully refined tree's in tests. Tick **Full refinement** to run it.
 - **Built in parts (above 1,000 cells)**: Bonsai solves parts of the tree at the same time on all
   CPU cores and CytoGateR joins them. This is not the paper's method, and the result is approximate.
-  On 1,000 cells its clusters agreed only partly with full Bonsai's (adjusted Rand index 0.74 at 4
-  clusters, 0.49 at 8), while full Bonsai repeated itself exactly. Keep to 1,000 cells or fewer when
-  the clusters must be full Bonsai's.
+  On 1,000 PBMC cells its clusters agreed only partly with unmodified Bonsai's (adjusted Rand index
+  0.62 at 4 clusters, 0.77 at 8). Keep to 1,000 cells or fewer when the tree must be Bonsai's own.
 - Use 300-500 cells to explore and more for a final figure. Populations under about 1% of
   events may have no cells in a small sample.
+
+## How well it works
+
+Checked on 2026-12-25 against unmodified Bonsai with its authors' settings. Agreement between
+clusterings is the adjusted Rand index (1 = the same, 0 = chance).
+
+- **Trees match.** On the authors' 64-cell example every true branch was found. On a simulated tree
+  with 100 markers, distances along the tree matched the true ones as well as unmodified Bonsai's.
+- **Clusters are cut with Bonsai's footfall score**: the longest branches with many cells on both
+  sides are cut first. Bonsai's default score tends to split a big population before separating
+  two small ones. On seven simulated cell types, a 500,000-cell tree cut into 7 clusters scored
+  0.77 with the default and 1.00 with footfall.
+- **Real clusters are approximate.** Clusters from separate samples of the same PBMC file (8
+  markers), averaged over 4 to 15 clusters:
+
+| Tree | Default score | Footfall (used) |
+|---|---|---|
+| 500 cells, 14 samples | 0.48 | 0.50 |
+| 2,000 cells built in parts, 4 samples | 0.42 | 0.56 |
+
+- **Small panels limit detail.** With 11 markers no version, unmodified Bonsai included, recovered
+  the fine branches of a simulated tree (about a quarter). Read the main groups, not single twigs.
 
 ## Large files
 
@@ -84,7 +106,7 @@ For Dr. Helmy:
 - **Licence**: Bonsai is licensed CC-BY-NC-4.0 (non-commercial). CytoGateR calls it as an
   external program and does not include its code.
 - **Python dependency**: Bonsai is the only part of CytoGateR that needs Python. The Docker image
-  (planned) will need the Bonsai environment built in.
+  includes its Python environment; Bonsai's own code is added on the server.
 - **Method count**: Bonsai makes five clustering methods; the comparison table in the Settings tab still says 4 (K-means, DBSCAN, FlowSOM, PhenoGraph).
 
 The first design (a tree of 8-30 cluster centres, drawn as a fan) was replaced by this per-cell
